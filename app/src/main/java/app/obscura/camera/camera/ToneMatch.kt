@@ -57,6 +57,31 @@ object ToneMatch {
         return IntArray(256) { i -> (i + (out[i] * scale - i) * strength).roundToInt().coerceIn(0, 255) }
     }
 
+    /**
+     * Gentle exposure match: only the middle of the tones moves. The median brightness of the
+     * photo goes most of the way (75 %) towards the viewfinder's, as one gain in linear light,
+     * limited to 0.6x..1.6x; black stays black, contrast stays, highlights roll off instead of
+     * clipping. [biasEv] is the photographer's own brighter/darker preference.
+     * (Full histogram matching, [curve], copied the viewfinder's lifted shadows: too bright.)
+     */
+    fun exposureCurve(source: FloatArray, target: FloatArray, biasEv: Float = 0f): IntArray {
+        fun median(h: FloatArray): Float {
+            val total = h.sum(); var acc = 0f
+            for (i in h.indices) { acc += h[i]; if (acc >= total / 2) return i.toFloat() }
+            return 128f
+        }
+        fun lin(v: Float) = Math.pow((v / 255.0).coerceIn(0.0, 1.0), 2.2).toFloat()
+        val ms = max(1f, median(source)); val mt = max(1f, median(target))
+        val k = (Math.pow((lin(mt) / lin(ms)).toDouble(), 0.75).toFloat() * Math.pow(2.0, biasEv.toDouble()).toFloat()).coerceIn(0.6f, 1.6f)
+        return IntArray(256) { i ->
+            var l = lin(i.toFloat()) * k
+            // Brightening only: [0.8, k] is folded smoothly into [0.8, 1], so white stays white
+            // and nothing clips. Darkening or no change needs no roll-off at all.
+            if (k > 1f && l > 0.8f) { val t = ((l - 0.8f) / (k - 0.8f)).coerceIn(0f, 1f); l = 0.8f + 0.2f * t * (2 - t) }
+            (Math.pow(l.toDouble(), 1 / 2.2) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+        }
+    }
+
     /** Applies a tone curve to the luma of [f], scaling chroma so colours keep their saturation. */
     fun apply(f: YuvFrame, curve: IntArray): YuvFrame {
         val y = ByteArray(f.y.size) { curve[f.y[it].toInt() and 0xFF].toByte() }

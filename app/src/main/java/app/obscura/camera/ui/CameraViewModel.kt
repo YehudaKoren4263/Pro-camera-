@@ -350,7 +350,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
             val st = strengths[last.id] ?: 1f
             val eff = last.withStrength(st)
             controller.look = eff
-            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f)) }
+            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f), brightness = prefs.getFloat("brightness", 0f)) }
         }
     }
 
@@ -392,6 +392,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     }
 
     override fun setLocalTone(v: Float) { _state.update { it.copy(localTone = v) }; saveLookPrefs() }
+    override fun setBrightness(ev: Float) { _state.update { it.copy(brightness = ev) }; prefs.edit().putFloat("brightness", ev).apply() }
 
     /** The viewfinder scene through every look, refreshed while the looks are open. */
     private var thumbsAt = 0L
@@ -805,10 +806,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 // Local tone first (shadows and highlights region by region), then the overall
                 // brightness of what the viewfinder showed.
                 val toned = FrameOps.localTone(out, s.localTone)
-                val matched = seenAtShutter?.let { px ->
-                    app.obscura.camera.camera.ToneMatch.apply(toned, app.obscura.camera.camera.ToneMatch.curve(
-                        app.obscura.camera.camera.ToneMatch.histogram(toned), app.obscura.camera.camera.ToneMatch.histogram(px)))
-                } ?: toned
+                val bias = _state.value.brightness
+                val matched = (seenAtShutter?.let { px ->
+                    app.obscura.camera.camera.ToneMatch.apply(toned, app.obscura.camera.camera.ToneMatch.exposureCurve(
+                        app.obscura.camera.camera.ToneMatch.histogram(toned), app.obscura.camera.camera.ToneMatch.histogram(px), bias))
+                } ?: if (bias != 0f) app.obscura.camera.camera.ToneMatch.apply(toned, app.obscura.camera.camera.ToneMatch.exposureCurve(
+                        FloatArray(256) { if (it == 118) 1f else 0f }, FloatArray(256) { if (it == 118) 1f else 0f }, bias)) else toned)
                 saveComputed(if (sr != null) "צילום 50MP" else "צילום", "Obscura RAW · own colour · $count frames · ${out.w}x${out.h}", dng, name,
                     retouch = if (s.selfie) s.retouch else 0f) {
                     YuvImages.toBitmap(matched, stats.orientation, look)

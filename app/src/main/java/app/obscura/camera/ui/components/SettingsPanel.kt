@@ -53,6 +53,8 @@ fun SettingsPanel(s: CameraUiState, a: CameraActions, version: String, modifier:
 
             item { Head("תמונה") }
             item { Choice("רזולוציה", listOf("50MP" to true, "חיישן" to false), s.hiRes, "50MP: מיזוג פריימי RAW, פחות רעש ויותר פרטים.") { if (it != s.hiRes) a.toggleHiRes() } }
+            item { Choice("בהירות התמונה", listOf("-1" to -1f, "-½" to -0.5f, "רגיל" to 0f, "+½" to 0.5f), s.brightness,
+                "אם הצילומים יוצאים בהירים או כהים לטעמך. חל על צילום רגיל.") { a.setBrightness(it) } }
             item { Choice("טון מקומי (HDR טבעי)", listOf("כבוי" to 0f, "טבעי" to 0.5f, "חזק" to 0.85f), s.localTone,
                 "צללים נפתחים והיילייטים נשמרים, אזור אזור, כמו בצינור של הטלפון. חל על כל הצילומים.") { a.setLocalTone(it) } }
             item { Choice("פריימים למיזוג", listOf(4, 6, 8, 10, 12).map { "$it" to it }, s.burstFrames, "יותר פריימים: נקי יותר, איטי יותר.") { a.setBurstFrames(it) } }

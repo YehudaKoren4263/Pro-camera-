@@ -56,4 +56,18 @@ class WysiwygTest {
         // The lash stays dark.
         assertTrue(((out[39 * w + 30] shr 16) and 0xFF) < 60)
     }
+
+    @Test fun exposureMatchKeepsBlackAndDoesNotOverBrighten() {
+        // A photo a stop darker than the viewfinder: brought most of the way, black untouched.
+        val src = FloatArray(256) { if (it in 60..100) 1f else 0f }; val dst = FloatArray(256) { if (it in 90..140) 1f else 0f }
+        val c = ToneMatch.exposureCurve(src, dst)
+        assertEquals(0, c[0]); for (i in 1 until 256) assertTrue(c[i] >= c[i - 1])
+        assertTrue(c[80] in 95..125)   // towards the viewfinder, not past it
+        // Already as bright as the viewfinder: nothing changes.
+        val same = ToneMatch.exposureCurve(dst, dst)
+        assertTrue((0 until 256).all { abs(same[it] - it) <= 1 })
+        // Darker preference: everything a little darker, black still black.
+        val dark = ToneMatch.exposureCurve(dst, dst, -0.5f)
+        assertEquals(0, dark[0]); assertTrue(dark[118] < 105)
+    }
 }

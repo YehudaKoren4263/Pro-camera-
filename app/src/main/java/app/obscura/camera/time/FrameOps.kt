@@ -129,6 +129,13 @@ object FrameOps {
                 mean[gy * gw + gx] = if (n == 0) -2.5f else s / n
             }
         }
+        // Only scenes that really have a wide range get lifted: a window and a dark room, sun and
+        // shade. An ordinary scene (range under ~4 stops between its dark and bright parts) is
+        // left as exposed, so photos are not brightened for nothing.
+        val sortedCells = mean.copyOf().apply { sort() }
+        val range = sortedCells[(sortedCells.size * 0.95f).toInt().coerceAtMost(sortedCells.size - 1)] - sortedCells[(sortedCells.size * 0.05f).toInt()]
+        val strength = strength * ((range - 4f) / 2f).coerceIn(0f, 1f)
+        if (strength <= 0.01f) return f
         // 2. The large-scale light: a smooth version of the grid.
         // Edge-aware: a cell only averages with cells of similar light, so a bright window
         // never leaks into the dark wall beside it (which would leave a dark ring there).

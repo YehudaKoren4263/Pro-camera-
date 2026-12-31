@@ -89,4 +89,14 @@ class QualityTest {
             assertTrue("${looks[i].id} vs ${looks[j].id} too similar (${d / 18})", d / 18 > 3)
         }
     }
+
+    @Test fun ordinaryScenesAreNotBrightened() {
+        // A normal scene: shadows and lights within ~3 stops. Local tone must leave it alone.
+        val r = Random(6)
+        val f = YuvFrame(w, h, ByteArray(w * h) { i -> val x = i % w; ((if (x < w / 2) 70 else 150) + r.nextInt(16) - 8).toByte() },
+            ByteArray(w / 2 * (h / 2)) { 128.toByte() }, ByteArray(w / 2 * (h / 2)) { 128.toByte() })
+        val o = FrameOps.localTone(f, 0.85f)
+        println("local tone ordinary scene: %.1f -> %.1f (dark half)".format(mean(f, 20, 200), mean(o, 20, 200)))
+        assertTrue(abs(mean(o, 20, 200) - mean(f, 20, 200)) < 2)
+    }
 }

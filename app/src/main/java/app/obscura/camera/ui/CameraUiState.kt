@@ -73,6 +73,8 @@ data class CameraUiState(
     val lookThumbs: Map<String, ImageBitmap> = emptyMap(),
     /** Natural local tone mapping on every photo: 0 off, 0.5 natural, 0.85 strong. */
     val localTone: Float = 0.5f,
+    /** The photographer's brightness preference for photos, in stops (-1..+0.5). */
+    val brightness: Float = 0f,
     val looksOpen: Boolean = false,
     val grid: Boolean = true,
     val level: Boolean = true,
@@ -189,6 +191,7 @@ interface CameraActions {
     fun setLookStrength(s: Float) {}
     fun toggleFavorite(look: Look) {}
     fun setLocalTone(v: Float) {}
+    fun setBrightness(ev: Float) {}
     fun setMacroZoom(z: Float) {}
     fun setPortraitLive(live: Boolean) {}
     fun setAperture(f: Float) {}
