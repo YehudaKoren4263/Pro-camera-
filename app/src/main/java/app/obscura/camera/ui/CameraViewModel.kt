@@ -26,6 +26,7 @@ import app.obscura.camera.time.TimeMode
 import app.obscura.camera.time.TimeSession
 import app.obscura.camera.time.YuvFrame
 import app.obscura.camera.camera.RawDevelop
+import app.obscura.camera.camera.Looks
 import app.obscura.camera.time.FrameOps
 import app.obscura.camera.coach.CompositionCoach
 import app.obscura.camera.time.YuvImages
@@ -231,6 +232,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
 
     fun onPreviewPixels(px: IntArray, w: Int, h: Int) {
         seen = px
+        if (_state.value.looksOpen) refreshLookThumbs(px, w, h)
         val s = _state.value
         val busy = s.capturing || s.gallery != null || s.studio != null || s.proOpen || s.sensorOpen || s.looksOpen ||
             s.activeControl != null || s.portrait != null || s.settingsOpen
@@ -333,9 +335,81 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     }
 
     override fun toggleLooks() = _state.update { it.copy(looksOpen = !it.looksOpen, activeControl = null) }
+    // ---- Looks: strength, favourites, live thumbnails, remembered between sessions ----------
+
+    private val prefs = app.getSharedPreferences("obscura", android.content.Context.MODE_PRIVATE)
+    private val strengths = HashMap<String, Float>()
+
+    init {
+        runCatching {
+            prefs.getString("strengths", "")!!.split(';').filter { it.contains('=') }.forEach { e ->
+                val (k, v) = e.split('='); strengths[k] = v.toFloat()
+            }
+            val favs = prefs.getStringSet("favorites", emptySet())!!.toSet()
+            val last = Looks.ALL.firstOrNull { it.id == prefs.getString("look", "neutral") } ?: Looks.NEUTRAL
+            val st = strengths[last.id] ?: 1f
+            val eff = last.withStrength(st)
+            controller.look = eff
+            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f)) }
+        }
+    }
+
+    private fun saveLookPrefs() {
+        prefs.edit().putString("strengths", strengths.entries.joinToString(";") { "${it.key}=${it.value}" })
+            .putStringSet("favorites", _state.value.favorites).putString("look", _state.value.look.baseId)
+            .putFloat("localTone", _state.value.localTone).apply()
+    }
+
     override fun selectLook(look: Look) {
-        controller.look = look
-        _state.update { it.copy(look = look) }
+        val st = strengths[look.baseId] ?: 1f
+        val eff = look.withStrength(st)
+        controller.look = eff
+        _state.update { it.copy(look = eff, lookStrength = st) }
+        saveLookPrefs()
+    }
+
+    private var strengthJob: Job? = null
+    override fun setLookStrength(s: Float) {
+        val base = Looks.ALL.firstOrNull { it.id == _state.value.look.baseId } ?: return
+        strengths[base.id] = s
+        _state.update { it.copy(lookStrength = s) }
+        // Blending a LUT is quick, but a slider sends many values: apply the latest only.
+        strengthJob?.cancel()
+        strengthJob = viewModelScope.launch(Dispatchers.Default) {
+            delay(40)
+            val eff = base.withStrength(s)
+            controller.look = eff
+            _state.update { it.copy(look = eff) }
+            saveLookPrefs()
+        }
+    }
+
+    override fun toggleFavorite(look: Look) {
+        val id = look.baseId
+        _state.update { it.copy(favorites = if (id in it.favorites) it.favorites - id else it.favorites + id) }
+        saveLookPrefs()
+        notify(if (id in _state.value.favorites) "${look.name} נוסף למועדפים" else "${look.name} הוסר מהמועדפים")
+    }
+
+    override fun setLocalTone(v: Float) { _state.update { it.copy(localTone = v) }; saveLookPrefs() }
+
+    /** The viewfinder scene through every look, refreshed while the looks are open. */
+    private var thumbsAt = 0L
+    private fun refreshLookThumbs(px: IntArray, w: Int, h: Int) {
+        val now = System.currentTimeMillis()
+        if (now - thumbsAt < 900) return
+        thumbsAt = now
+        val tw = w / 2; val th = h / 2
+        val small = IntArray(tw * th) { i -> px[(i / tw) * 2 * w + (i % tw) * 2] }
+        viewModelScope.launch(Dispatchers.Default) {
+            val out = HashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
+            for (lk in Looks.ALL) {
+                val lut = lk.lut; val spec = lk.spec
+                val a = IntArray(small.size) { i -> if (lk.isNeutral) small[i] else app.obscura.camera.camera.LookFx.apply(small[i], i % tw, i / tw, tw, th, lut, spec) }
+                out[lk.id] = Bitmap.createBitmap(a, tw, th, Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
+            _state.update { it.copy(lookThumbs = out) }
+        }
     }
 
     override fun shutter() {
@@ -614,7 +688,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 }
                 frames.clear()
                 val look = _state.value.look
-                saveComputed("מאקרו", "Obscura macro · focus stack · ${sorted.size} planes · ${tTotal} ms") { YuvImages.toBitmap(merged, stats.orientation, look) }
+                saveComputed("מאקרו", "Obscura macro · focus stack · ${sorted.size} planes · ${tTotal} ms") { YuvImages.toBitmap(FrameOps.localTone(merged, _state.value.localTone), stats.orientation, look) }
             } catch (e: OutOfMemoryError) {
                 frames.clear()
                 _state.update { it.copy(capturing = false, busyText = null, progress = null) }
@@ -728,10 +802,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 } else single!!
                 single = null
                 // Same brightness as the viewfinder (our colour, its tones): no gap in the gallery.
+                // Local tone first (shadows and highlights region by region), then the overall
+                // brightness of what the viewfinder showed.
+                val toned = FrameOps.localTone(out, s.localTone)
                 val matched = seenAtShutter?.let { px ->
-                    app.obscura.camera.camera.ToneMatch.apply(out, app.obscura.camera.camera.ToneMatch.curve(
-                        app.obscura.camera.camera.ToneMatch.histogram(out), app.obscura.camera.camera.ToneMatch.histogram(px)))
-                } ?: out
+                    app.obscura.camera.camera.ToneMatch.apply(toned, app.obscura.camera.camera.ToneMatch.curve(
+                        app.obscura.camera.camera.ToneMatch.histogram(toned), app.obscura.camera.camera.ToneMatch.histogram(px)))
+                } ?: toned
                 saveComputed(if (sr != null) "צילום 50MP" else "צילום", "Obscura RAW · own colour · $count frames · ${out.w}x${out.h}", dng, name,
                     retouch = if (s.selfie) s.retouch else 0f) {
                     YuvImages.toBitmap(matched, stats.orientation, look)
@@ -1129,7 +1206,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
             val description = "Obscura $label · ${session.frames} frames · ${stats.dropped} dropped · ${tookMs} ms · max shift ${session.maxShift}px"
             val look = _state.value.look
             saveComputed(label, description) {
-                var out = session.result()
+                var out = FrameOps.localTone(session.result(), _state.value.localTone)
                 if (burst) {
                     // Zoom burst: streaks radiate from the tapped subject, which stays sharp.
                     val c = toSensor(s.focusPoint ?: Offset(0.5f, 0.5f), orientation)
@@ -1167,8 +1244,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 _state.update { it.copy(doubleGhost = null) }
                 val look = _state.value.look
                 saveComputed("חשיפה כפולה", "Obscura double exposure · ${blend.name.lowercase()}") {
-                    val second = FrameOps.resizeCover(FrameOps.rotate(frame, stats.orientation), first.w, first.h)
-                    YuvImages.blendToBitmap(first, second, blend, 0, look)
+                    val lt = _state.value.localTone
+                    val second = FrameOps.localTone(FrameOps.resizeCover(FrameOps.rotate(frame, stats.orientation), first.w, first.h), lt)
+                    YuvImages.blendToBitmap(FrameOps.localTone(first, lt), second, blend, 0, look)
                 }
             }
         }

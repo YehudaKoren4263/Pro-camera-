@@ -64,7 +64,15 @@ data class CameraUiState(
     val settings: ManualSettings = ManualSettings(),
     val live: LiveReadout = LiveReadout(),
     val activeControl: Control? = null,
+    /** The look as applied (at its strength); [lookStrength] is the strength of its base look. */
     val look: Look = Looks.NEUTRAL,
+    val lookStrength: Float = 1f,
+    /** Favourite looks (base ids), shown first. */
+    val favorites: Set<String> = emptySet(),
+    /** The viewfinder scene through each look (base id -> small image), while the looks are open. */
+    val lookThumbs: Map<String, ImageBitmap> = emptyMap(),
+    /** Natural local tone mapping on every photo: 0 off, 0.5 natural, 0.85 strong. */
+    val localTone: Float = 0.5f,
     val looksOpen: Boolean = false,
     val grid: Boolean = true,
     val level: Boolean = true,
@@ -85,7 +93,7 @@ data class CameraUiState(
     // ---- Time modes ----
     val mode: Mode = Mode.PHOTO,
     val durations: Map<Mode, Long> = Mode.entries.associateWith { it.defaultDuration },
-    val blend: Blend = Blend.SCREEN,
+    val blend: Blend = Blend.SILHOUETTE,
     /** First frame of a double exposure, upright, shown over the viewfinder. */
     val doubleGhost: ImageBitmap? = null,
     /** 0..1 while recording, null otherwise. */
@@ -178,6 +186,9 @@ interface CameraActions {
     fun openPro() {}
     fun selectBokehShape(s: app.obscura.camera.depth.BokehShape) {}
     fun setMacroPlanes(n: Int) {}
+    fun setLookStrength(s: Float) {}
+    fun toggleFavorite(look: Look) {}
+    fun setLocalTone(v: Float) {}
     fun setMacroZoom(z: Float) {}
     fun setPortraitLive(live: Boolean) {}
     fun setAperture(f: Float) {}

@@ -19,9 +19,36 @@ class Look(
     val spec: LookSpec,
     /** A measured film LUT in resources/luts (FilmLooks); otherwise the recipe is baked. */
     val lutResource: String? = null,
+    /** A ready LUT (a look at reduced strength); wins over the resource and the recipe. */
+    private val lutOverride: Lut? = null,
 ) {
     val isNeutral get() = id == "neutral"
-    val lut: Lut by lazy { lutResource?.let(LutFiles::load) ?: LookEngine.bake(spec) }
+    val lut: Lut by lazy { lutOverride ?: lutResource?.let(LutFiles::load) ?: LookEngine.bake(spec) }
+
+    /** The look without its strength suffix: what favourites and strength settings are keyed by. */
+    val baseId get() = id.substringBefore('@')
+
+    /**
+     * The same look at [strength] (0..1). The LUT is blended with the identity entry by entry;
+     * trilinear lookup is linear in its entries, so this equals blending the photo before and
+     * after the look, everywhere the LUT is used (viewfinder, render, save). Grain and vignette
+     * scale with it.
+     */
+    fun withStrength(strength: Float): Look {
+        if (strength >= 0.995f || isNeutral) return this
+        if (strength <= 0.005f) return Looks.NEUTRAL
+        val src = lut; val n = src.size
+        val d = FloatArray(src.data.size)
+        for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) {
+            val i = ((b * n + g) * n + r) * 3
+            val id0 = r / (n - 1f); val id1 = g / (n - 1f); val id2 = b / (n - 1f)
+            d[i] = id0 + (src.data[i] - id0) * strength
+            d[i + 1] = id1 + (src.data[i + 1] - id1) * strength
+            d[i + 2] = id2 + (src.data[i + 2] - id2) * strength
+        }
+        return Look("$baseId@${(strength * 100).toInt()}", name, note, category,
+            spec.copy(grain = spec.grain * strength, vignette = spec.vignette * strength), null, Lut(n, d))
+    }
     val fallbackMatrix: FloatArray by lazy { LookEngine.fitMatrix(lut) }
 
     /** Skin, sky, foliage, red and grey pushed through the look: an honest preview. */
@@ -104,6 +131,58 @@ object Looks {
         LookSpec(contrast = 0.4f, saturation = 1.2f, shadowTint = listOf(0f, 0.01f, 0.03f), highlightTint = listOf(0.02f, 0.01f, -0.01f),
             bands = listOf(HueBand(Hues.YELLOW, 35f, 1.2f, 4f), HueBand(Hues.SKY, 40f, 1.15f)), vignette = 0.3f))
 
+    // ---- Signature camera looks (personal build: real names, our own recipes) ----
+    val RICH = Look("rich", "Rich", "טבעי אבל עשיר: רוויה מלאה, צבעים עמוקים, עור חי.", LookCategory.NATURAL,
+        LookSpec(contrast = 0.25f, shoulder = 0.6f, saturation = 1.18f,
+            bands = listOf(HueBand(Hues.SKY, 40f, 1.15f), HueBand(Hues.FOLIAGE, 45f, 1.12f), HueBand(Hues.SKIN, 30f, 1.02f), HueBand(Hues.RED, 30f, 1.12f))))
+
+    val LEICA_CLASSIC = Look("leica_classic", "Leica Classic", "פליז ועומק: שחורים עמוקים, היילייטים זהובים, כחולים מאופקים.", LookCategory.CAMERA,
+        LookSpec(temp = 0.12f, contrast = 0.45f, shoulder = 0.8f, saturation = 0.88f, highlightTint = listOf(0.025f, 0.012f, -0.02f),
+            shadowTint = listOf(0.005f, 0f, 0.008f),
+            bands = listOf(HueBand(Hues.SKY, 40f, 0.8f, -6f), HueBand(Hues.RED, 35f, 1.1f, lum = -0.02f), HueBand(Hues.FOLIAGE, 45f, 0.8f, -8f)), vignette = 0.22f))
+
+    val LEICA_CONTEMPORARY = Look("leica_contemporary", "Leica Contemporary", "חי ונקי: ניגוד חזק, כחולים צלולים, עור נאמן.", LookCategory.CAMERA,
+        LookSpec(contrast = 0.5f, shoulder = 0.6f, saturation = 1.12f,
+            bands = listOf(HueBand(Hues.SKY, 40f, 1.18f, 4f), HueBand(Hues.SKIN, 30f, 1f), HueBand(Hues.YELLOW, 35f, 1.08f)), vignette = 0.12f))
+
+    val LEICA_ETERNAL = Look("leica_eternal", "Leica Eternal", "קולנועי: צללים טורקיז, עור ענברי, רוויה מאופקת.", LookCategory.CAMERA,
+        LookSpec(contrast = 0.3f, shoulder = 0.9f, saturation = 0.82f, shadowTint = listOf(-0.015f, 0.01f, 0.025f), highlightTint = listOf(0.03f, 0.012f, -0.025f),
+            bands = listOf(HueBand(Hues.SKIN, 35f, 1f, -4f), HueBand(Hues.FOLIAGE, 45f, 0.7f, 18f), HueBand(Hues.SKY, 40f, 0.9f, 6f)), vignette = 0.18f))
+
+    val LEICA_MONO = Look("leica_mono", "Leica Monochrom", "שחור-לבן אצילי: שחורים עמוקים, טונים רחבים, גרעין דק.", LookCategory.MONO,
+        LookSpec(contrast = 0.55f, shoulder = 0.8f, mono = listOf(0.30f, 0.60f, 0.10f), grain = 0.12f, vignette = 0.2f))
+
+    val HASSELBLAD = Look("hasselblad_natural", "Hasselblad Natural", "פורמט בינוני: צבע מדויק, היילייטים נגללים ברכות, עור מושלם.", LookCategory.CAMERA,
+        LookSpec(contrast = 0.15f, shoulder = 1.1f, saturation = 1.05f,
+            bands = listOf(HueBand(Hues.SKIN, 30f, 0.98f, -2f), HueBand(Hues.SKY, 40f, 1.05f), HueBand(Hues.FOLIAGE, 45f, 0.95f, -4f))))
+
+    val GR_POSITIVE = Look("gr_positive", "GR Positive Film", "קומפקט רחוב: צבע עז, צהובים חמים, שמיים ציאניים, פינות כהות.", LookCategory.CAMERA,
+        LookSpec(contrast = 0.5f, saturation = 1.22f, shadowTint = listOf(0f, 0.005f, 0.02f),
+            bands = listOf(HueBand(Hues.YELLOW, 35f, 1.25f, 6f), HueBand(Hues.SKY, 40f, 1.15f, -10f), HueBand(Hues.FOLIAGE, 45f, 1.1f, 8f), HueBand(Hues.RED, 30f, 1.15f)), vignette = 0.35f))
+
+    val GR_NEGATIVE = Look("gr_negative", "GR Negative Film", "נגטיב עמום: ניגוד רך, שחורים מורמים, חמימות שקטה.", LookCategory.CAMERA,
+        LookSpec(temp = 0.15f, contrast = -0.05f, blacks = 0.035f, shoulder = 1f, saturation = 0.78f, highlightTint = listOf(0.02f, 0.01f, -0.015f),
+            bands = listOf(HueBand(Hues.SKY, 40f, 0.8f, 10f), HueBand(Hues.FOLIAGE, 45f, 0.75f, 14f))))
+
+    val GR_HICON = Look("gr_hicon", "GR Hi-Contrast B&W", "שחור-לבן רחוב קשוח: ניגוד קיצוני, גרעין גס, פינות שחורות.", LookCategory.MONO,
+        LookSpec(contrast = 1.2f, shoulder = 0.3f, mono = listOf(0.35f, 0.55f, 0.10f), grain = 0.35f, vignette = 0.45f))
+
+    val SONY_FL = Look("sony_fl", "Sony FL", "Film Look: קריר ועמום, היילייטים צהבהבים, שחורים רכים.", LookCategory.CAMERA,
+        LookSpec(temp = -0.1f, contrast = 0.2f, blacks = 0.03f, shoulder = 0.9f, saturation = 0.8f, highlightTint = listOf(0.012f, 0.018f, -0.02f),
+            shadowTint = listOf(-0.005f, 0.005f, 0.015f), bands = listOf(HueBand(Hues.FOLIAGE, 45f, 0.75f, 10f), HueBand(Hues.SKIN, 30f, 0.95f))))
+
+    val NIKON_RICH = Look("nikon_rich", "Nikon Rich Portrait", "פורטרט עשיר: עור חם וזוהר, טונים עמוקים, רקע רך.", LookCategory.CAMERA,
+        LookSpec(temp = 0.12f, contrast = 0.3f, shoulder = 0.8f, saturation = 1.08f, highlightTint = listOf(0.015f, 0.006f, -0.01f),
+            bands = listOf(HueBand(Hues.SKIN, 35f, 1.06f, -3f, lum = 0.02f), HueBand(Hues.RED, 30f, 1.1f), HueBand(Hues.FOLIAGE, 45f, 0.9f))))
+
+    val CONTAX_T2 = Look("contax_t2", "Contax T2", "קומפקט פילם אגדי: זהוב, ניגוד רך, עור בהיר וחם.", LookCategory.CAMERA,
+        LookSpec(temp = 0.25f, contrast = 0.1f, blacks = 0.02f, shoulder = 1f, saturation = 1f, highlightTint = listOf(0.03f, 0.018f, -0.02f),
+            bands = listOf(HueBand(Hues.SKIN, 35f, 1.02f, -4f, lum = 0.02f), HueBand(Hues.SKY, 40f, 0.95f, 8f), HueBand(Hues.FOLIAGE, 45f, 0.85f, 10f)), grain = 0.1f))
+
+    val CINESTILL = Look("cinestill800t", "CineStill 800T", "לילה עירוני: איזון טונגסטן קר, אדומים בוהקים, צללים טורקיז.", LookCategory.CINEMA,
+        LookSpec(temp = -0.35f, contrast = 0.3f, shoulder = 0.8f, saturation = 1.05f, shadowTint = listOf(-0.01f, 0.012f, 0.03f),
+            bands = listOf(HueBand(Hues.RED, 30f, 1.25f, 4f, lum = 0.03f), HueBand(Hues.ORANGE, 35f, 1.15f), HueBand(Hues.SKY, 45f, 1f, -8f)), grain = 0.2f))
+
     // ---- Cinema ----
     val CINEMA = Look("cinemaflat", "Cinema Flat", "קולנועי שטוח: רוויה נמוכה, צללים כחלחלים, מקום לנשום.", LookCategory.CINEMA,
         LookSpec(contrast = -0.35f, blacks = 0.04f, shoulder = 1f, saturation = 0.65f, shadowTint = listOf(-0.005f, 0.01f, 0.02f),
@@ -137,8 +216,9 @@ object Looks {
     /** Our own recipes (always available) followed by the measured film LUTs. */
     val RECIPES = listOf(
         NEUTRAL, MEDIUM, IVORY, AMBER, VERDE, CHROMA, PASTEL, SLIDE, SLIDE100, CHROME64,
-        REPORTAGE, STREET_NEG, NOSTALGIA, RANGEFINDER, POSITIVE, CINEMA, TUNGSTEN, BLEACH, CROSS,
-        SILVER, MONO_RED, NOIR, SELENIUM,
+        RICH, LEICA_CLASSIC, LEICA_CONTEMPORARY, LEICA_ETERNAL, HASSELBLAD, GR_POSITIVE, GR_NEGATIVE, SONY_FL, NIKON_RICH, CONTAX_T2,
+        REPORTAGE, STREET_NEG, NOSTALGIA, RANGEFINDER, POSITIVE, CINEMA, CINESTILL, TUNGSTEN, BLEACH, CROSS,
+        LEICA_MONO, GR_HICON, SILVER, MONO_RED, NOIR, SELENIUM,
     )
     val ALL: List<Look> = RECIPES + FilmLooks.ALL
 }

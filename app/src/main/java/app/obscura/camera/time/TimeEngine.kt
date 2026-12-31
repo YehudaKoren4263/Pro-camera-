@@ -360,7 +360,12 @@ object Yuv {
     }
 }
 
-enum class Blend { SCREEN, LIGHTEN, DARKEN, AVERAGE }
+/**
+ * Double exposure blends. SILHOUETTE is the classic portrait double exposure: the second frame
+ * fills the first frame's dark subject, while its bright background stays light. SOFT is soft
+ * light: the second frame's light shapes the first one, both stay readable.
+ */
+enum class Blend { SCREEN, LIGHTEN, DARKEN, AVERAGE, SILHOUETTE, SOFT }
 
 object DoubleExposure {
     /** Blends two equally sized ARGB images, the way in-camera multiple exposure modes do. */
@@ -370,6 +375,10 @@ object DoubleExposure {
     }
 
     fun blendPixel(pa: Int, pb: Int, mode: Blend): Int {
+        // Silhouette mask from the first frame's luminance: 0 inside the (dark) subject, 1 in the
+        // (bright) background, a soft edge between.
+        val la = (0.299f * ((pa shr 16) and 0xFF) + 0.587f * ((pa shr 8) and 0xFF) + 0.114f * (pa and 0xFF)) / 255f
+        val m = if (mode == Blend.SILHOUETTE) ((la - 0.30f) / 0.40f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) } else 0f
         fun ch(shift: Int): Int {
             val x = (pa shr shift) and 0xFF; val y = (pb shr shift) and 0xFF
             return when (mode) {
@@ -377,6 +386,15 @@ object DoubleExposure {
                 Blend.LIGHTEN -> max(x, y)
                 Blend.DARKEN -> min(x, y)
                 Blend.AVERAGE -> (x + y + 1) / 2
+                Blend.SILHOUETTE -> {
+                    val scr = 255 - (255 - x) * (255 - y) / 255
+                    (y + (scr - y) * m + 0.5f).toInt().coerceIn(0, 255)
+                }
+                Blend.SOFT -> {
+                    // Pegtop soft light: smooth, no hard edges, never clips.
+                    val a = x / 255f; val bb = y / 255f
+                    (((1 - 2 * bb) * a * a + 2 * bb * a) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                }
             }
         }
         return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)

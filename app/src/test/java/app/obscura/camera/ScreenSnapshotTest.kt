@@ -256,4 +256,23 @@ class ScreenSnapshotTest {
         zoom = 2f, rawActive = false, jpegMp = 12.6f))
 
     @Test fun macroTooClose() = shot(base.copy(frontLens = front, mode = Mode.MACRO, macroTooClose = true, zoom = 2f, rawActive = false, jpegMp = 12.6f))
+
+    @Test fun looksWithStrengthAndFavorites() {
+        val lk = app.obscura.camera.camera.Looks.ALL.first { it.id == "leica_classic" }
+        // Thumbnails as the app renders them: the scene through each look.
+        val tw = 48; val th = 64
+        val scene = IntArray(tw * th) { i -> val y = i / tw; if (y < th * 0.55) (0xFF shl 24) or ((120 + y) shl 16) or ((140 + y) shl 8) or 210 else 0xFF4A6A38.toInt() + (i % 7) }
+        val thumbs = app.obscura.camera.camera.Looks.ALL.associate { l ->
+            l.id to android.graphics.Bitmap.createBitmap(IntArray(scene.size) { if (l.isNeutral) scene[it] else app.obscura.camera.camera.LookFx.apply(scene[it], it % tw, it / tw, tw, th, l) }, tw, th, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+        shot(base.copy(frontLens = front, looksOpen = true, look = lk.withStrength(0.7f), lookStrength = 0.7f,
+            favorites = setOf("leica_classic", "portra400", "gr_positive", "contax_t2"), lookThumbs = thumbs))
+    }
+
+    @Test fun silhouetteDouble() {
+        val bmp = android.graphics.Bitmap.createBitmap(120, 160, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp); c.drawColor(android.graphics.Color.rgb(230, 232, 236))
+        c.drawCircle(60f, 62f, 26f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(20, 20, 22); isAntiAlias = true })
+        shot(base.copy(frontLens = front, mode = Mode.DOUBLE, jpegMp = 12.6f, rawActive = false, doubleGhost = bmp.asImageBitmap(), blend = Blend.SILHOUETTE))
+    }
 }

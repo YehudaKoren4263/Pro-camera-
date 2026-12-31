@@ -12,6 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -253,43 +256,44 @@ fun InfoLine(s: CameraUiState, modifier: Modifier = Modifier) {
 /** Looks by category: tabs on top, cards below. Opens on the category of the current look. */
 @Composable
 fun LookStrip(s: CameraUiState, a: CameraActions) {
-    var category by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(s.look.category) }
+    // null = favourites
+    var category by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(if (s.favorites.isNotEmpty()) null else s.look.category.name) }
+    val tabs: List<Pair<String?, String>> = (if (s.favorites.isNotEmpty()) listOf<Pair<String?, String>>(null to "★ מועדפים") else emptyList()) +
+        LookCategory.entries.map { it.name to it.title }
+    val looks = if (category == null) Looks.ALL.filter { it.id in s.favorites } else Looks.ALL.filter { it.category.name == category }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LazyRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            contentPadding = PaddingValues(horizontal = Ob.gutter),
-        ) {
-            items(LookCategory.entries) { c ->
-                val active = c == category
-                Txt(c.title, Ob.LabelHe.copy(color = if (active) Ob.Brass else Ob.Ash, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                    Modifier.press { category = c })
+        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(horizontal = Ob.gutter)) {
+            items(tabs) { (key, title) ->
+                val active = key == category
+                Txt(title, Ob.LabelHe.copy(color = if (active) Ob.Brass else Ob.Ash, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                    Modifier.press { category = key })
             }
         }
-        LazyRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = Ob.gutter),
-        ) {
-            items(Looks.ALL.filter { it.category == category }, key = { it.id }) { look -> LookCard(look, look == s.look) { a.selectLook(look) } }
+        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = Ob.gutter)) {
+            items(looks, key = { it.id }) { look ->
+                LookCard(look, look.id == s.look.baseId, look.id in s.favorites, s.lookThumbs[look.id], onClick = { a.selectLook(look) }, onLong = { a.toggleFavorite(look) })
+            }
         }
+        if (!s.look.isNeutral) StudioSlider("עוצמה", s.lookStrength, ltr("${(s.lookStrength * 100).toInt()}%")) { a.setLookStrength(it) }
+        else Txt("החזק כרטיס כדי להוסיף למועדפים", Ob.LabelHe.copy(color = Ob.Smoke, fontSize = 10.5.sp), Modifier.padding(horizontal = Ob.gutter))
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LookCard(look: Look, selected: Boolean, onClick: () -> Unit) {
-    val border by animateColorAsState(if (selected) Ob.Brass else Ob.Hairline, tween(200), label = "lb")
-    Column(
-        Modifier.width(124.dp).border(0.8.dp, border, RoundedCornerShape(8.dp)).press(onClick).padding(horizontal = 8.dp, vertical = 7.dp),
-    ) {
-        // Skin · sky · foliage · red · grey, each pushed through the look.
-        Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(3.dp))) {
-            look.swatch.forEach { Box(Modifier.weight(1f).height(14.dp).background(Color(it))) }
+private fun LookCard(look: Look, selected: Boolean, favorite: Boolean, thumb: androidx.compose.ui.graphics.ImageBitmap?, onClick: () -> Unit, onLong: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    val border by animateColorAsState(if (selected) Ob.Brass else Color.Transparent, tween(200), label = "lb")
+    Column(Modifier.width(78.dp).combinedClickable(onClick = onClick, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLong() }),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.width(78.dp).height(96.dp).clip(RoundedCornerShape(8.dp)).border(1.5.dp, border, RoundedCornerShape(8.dp)).background(Ob.Coal)) {
+            // Your own scene through the look, live; until the first frame, the colour swatch.
+            if (thumb != null) Image(thumb, contentDescription = look.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Column(Modifier.fillMaxSize()) { look.swatch.forEach { Box(Modifier.fillMaxWidth().weight(1f).background(Color(it))) } }
+            if (favorite) Txt("★", Ob.Label.copy(color = Ob.Brass, fontSize = 11.sp), Modifier.align(Alignment.TopEnd).padding(4.dp))
         }
-        Spacer(Modifier.height(5.dp))
-        Ltr { Txt(look.name, Ob.Body.copy(fontSize = 12.sp, color = if (selected) Ob.Ivory else Ob.Ivory.copy(alpha = 0.85f))) }
-        Spacer(Modifier.height(1.dp))
-        Txt(look.note, Ob.LabelHe.copy(fontSize = 9.sp, color = Ob.Smoke, fontWeight = FontWeight.Normal), maxLines = 2)
+        Spacer(Modifier.height(4.dp))
+        Ltr { Txt(look.name, Ob.Body.copy(fontSize = 10.5.sp, color = if (selected) Ob.Ivory else Ob.Ash, textAlign = TextAlign.Center), maxLines = 2) }
     }
 }
 
@@ -303,7 +307,9 @@ fun TimePanel(s: CameraUiState, a: CameraActions) {
                     Txt(ltr(if (s.doubleGhost == null) "1/2" else "2/2"), Ob.Mono.copy(color = Ob.Brass))
                     if (s.doubleGhost != null) { Spacer(Modifier.width(10.dp)); Txt("מחדש", Ob.LabelHe.copy(color = Ob.Ivory), Modifier.press(a::resetDouble).padding(4.dp)) }
                 }
-                Segmented(listOf("מסך" to Blend.SCREEN, "הבהרה" to Blend.LIGHTEN, "הכהיה" to Blend.DARKEN, "ממוצע" to Blend.AVERAGE), s.blend) { a.selectBlend(it) }
+                ScrollRow {
+                    Segmented(listOf("צללית" to Blend.SILHOUETTE, "מסך" to Blend.SCREEN, "אור רך" to Blend.SOFT, "הבהרה" to Blend.LIGHTEN, "הכהיה" to Blend.DARKEN, "ממוצע" to Blend.AVERAGE), s.blend) { a.selectBlend(it) }
+                }
             }
             Mode.PORTRAIT -> {
                 PanelHeader("פורטרט", when {
