@@ -54,6 +54,18 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { vm.onPermission(it) }
 
+    private val pickPresets = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importPresets(it) }
+
+    /** Presets shared to us from a file manager, a chat or the browser. */
+    private fun takePresets(i: Intent?) {
+        if (i?.action != Intent.ACTION_SEND && i?.action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = if (i.action == Intent.ACTION_SEND_MULTIPLE) androidx.core.content.IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, android.net.Uri::class.java).orEmpty()
+            else listOfNotNull(androidx.core.content.IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, android.net.Uri::class.java))
+        vm.importPresets(uris.filter { IncomingImage.foreign(it.scheme, it.authority, packageName) })
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); takePresets(intent) }
+
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(deg: Int) {
@@ -79,11 +91,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (IncomingImage.acceptable(uri.scheme, uri.authority, type, packageName)) vm.editExternal(uri)
         }
 
+        if (savedInstanceState == null) takePresets(intent)
+
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
+            androidx.activity.compose.BackHandler(enabled = state.let { vm.canGoBack }) { vm.back() }
             LaunchedEffect(Unit) {
                 vm.events.collect { e ->
                     when (e) {
+                        // Presets have no registered type: every file is offered, the content decides.
+                        UiEvent.PickPresets -> runCatching { pickPresets.launch(arrayOf("*/*")) }
                         is UiEvent.ViewImage -> runCatching {
                             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(e.uri, "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                         }

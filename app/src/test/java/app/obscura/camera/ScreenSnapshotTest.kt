@@ -140,7 +140,7 @@ class ScreenSnapshotTest {
         ),
     )
 
-    @Test fun looks() = shot(base.copy(looksOpen = true, look = app.obscura.camera.camera.FilmLooks.ALL.first { it.id == "fx_classic_chrome" }, activeLensKey = "4", activeInfo = cameras[4], rollDegrees = 4.5f))
+    @Test fun instrumentsOn() = shot(base.copy(grid = true, histogramOn = true, activeLensKey = "4", activeInfo = cameras[4], rollDegrees = 4.5f))
 
     @Test fun nightMode() = shot(base.copy(mode = Mode.NIGHT, jpegMp = 12.6f, rawActive = false))
 
@@ -257,17 +257,41 @@ class ScreenSnapshotTest {
 
     @Test fun macroTooClose() = shot(base.copy(frontLens = front, mode = Mode.MACRO, macroTooClose = true, zoom = 2f, rawActive = false, jpegMp = 12.6f))
 
-    @Test fun looksWithStrengthAndFavorites() {
-        val lk = app.obscura.camera.camera.Looks.ALL.first { it.id == "leica_classic" }
-        // Thumbnails as the app renders them: the scene through each look.
+    // Thumbnails as the app renders them: the scene through each look.
+    private fun thumbs(user: List<app.obscura.camera.camera.Look> = emptyList()): Map<String, androidx.compose.ui.graphics.ImageBitmap> {
         val tw = 48; val th = 64
-        val scene = IntArray(tw * th) { i -> val y = i / tw; if (y < th * 0.55) (0xFF shl 24) or ((120 + y) shl 16) or ((140 + y) shl 8) or 210 else 0xFF4A6A38.toInt() + (i % 7) }
-        val thumbs = app.obscura.camera.camera.Looks.ALL.associate { l ->
+        val scene = IntArray(tw * th) { i ->
+            val x = i % tw; val y = i / tw
+            when {
+                kotlin.math.hypot(x - 33f, y - 24f) < 6f -> 0xFFFFF0C0.toInt()
+                y > 40 && x in 6..18 && y < 56 -> 0xFFB0442E.toInt()
+                y > 44 + 3 * sin(x / 7.0) -> 0xFF55703A.toInt()
+                y > 36 - 9 * sin(x / 9.0 + 1) -> 0xFF3A4A55.toInt()
+                else -> (0xFF shl 24) or ((70 + 3 * y) shl 16) or ((95 + y) shl 8) or (150 - y)
+            }
+        }
+        return (Looks.ALL + user).associate { l ->
             l.id to android.graphics.Bitmap.createBitmap(IntArray(scene.size) { if (l.isNeutral) scene[it] else app.obscura.camera.camera.LookFx.apply(scene[it], it % tw, it / tw, tw, th, l) }, tw, th, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
         }
-        shot(base.copy(frontLens = front, looksOpen = true, look = lk.withStrength(0.7f), lookStrength = 0.7f,
-            favorites = setOf("leica_classic", "portra400", "gr_positive", "contax_t2"), lookThumbs = thumbs))
     }
+    private val leica = Looks.find("leica_classic")!!
+    private val kit = setOf("leica_classic", "portra400", "gr_positive", "noir")
+
+    @Test fun mainWithLook() = shot(base.copy(frontLens = front, look = leica, lookThumbs = thumbs(), lastShot = thumbs()["leica_classic"]))
+    @Test fun meterCorrection() = shot(base.copy(frontLens = front, look = Looks.find("fx_velvia")!!, lookThumbs = thumbs(), lookEv = -0.667f))
+    @Test fun shelf() = shot(base.copy(frontLens = front, looksOpen = true, look = leica, favorites = kit, lookThumbs = thumbs()))
+    @Test fun cameraDetail() = shot(base.copy(frontLens = front, looksOpen = true, cameraOpen = "leica", look = leica.tuned(0.8f, 0.25f, 0.3f), lookStrength = 0.8f, favorites = kit, lookThumbs = thumbs()))
+    @Test fun archive() = shot(base.copy(frontLens = front, looksOpen = true, cameraOpen = "archive", look = Looks.find("velvia50")!!, lookThumbs = thumbs()))
+    @Test fun myPresets() {
+        val u = listOf("Warm Wedding" to "crs:IncrementalTemperature=\"+35\" crs:Shadows2012=\"+40\"", "Teal City" to "crs:BlueHue=\"-60\" crs:BlueSaturation=\"+50\" crs:Contrast2012=\"+25\"",
+            "Matte B&W" to "crs:ConvertToGrayscale=\"True\" crs:Blacks2012=\"+80\"", "Moody Forest" to "crs:Exposure2012=\"-0.6\" crs:SaturationAdjustmentGreen=\"-70\"", "Golden" to "crs:SplitToningHighlightHue=\"42\" crs:SplitToningHighlightSaturation=\"45\"").mapIndexed { i, (n, x) ->
+            val p = app.obscura.camera.camera.PresetImport.read("$n.xmp", "<x:xmpmeta><rdf:Description crs:PresetType=\"Normal\" $x/></x:xmpmeta>".toByteArray()).presets.single()
+            app.obscura.camera.camera.Look("u$i", n, if (i == 1) "לא עבר: מסכות, Texture · בקירוב: Clarity" else "עבר במלואו", app.obscura.camera.camera.LookCategory.USER, app.obscura.camera.camera.LookSpec(), null, p.lut)
+        }
+        Looks.user = u
+        try { shot(base.copy(frontLens = front, looksOpen = true, cameraOpen = "mine", userLooks = u, look = u[1], lookThumbs = thumbs(u))) } finally { Looks.user = emptyList() }
+    }
+    @Test fun galleryDial() = shot(base.copy(gallery = app.obscura.camera.ui.Gallery(List(12) { android.net.Uri.parse("content://media/external/images/media/$it") }, 0, thumbs()["leica_classic"], "4096×3072 · 12.6 MP · 7.2 MB", false, dial = 0.4f, dialChanged = true)))
 
     @Test fun silhouetteDouble() {
         val bmp = android.graphics.Bitmap.createBitmap(120, 160, android.graphics.Bitmap.Config.ARGB_8888)

@@ -14,8 +14,11 @@ enum class WhiteBalance(val label: String, val kelvin: String, val mode: Int) {
 enum class OutputFormat(val label: String) { JPEG("JPEG"), RAW_JPEG("RAW+JPEG") }
 
 enum class Metering(val label: String) { MATRIX("מטריצה"), CENTER("מרכז"), SPOT("נקודה") }
-/** Who makes the still photo: the maker's pipeline, its HDR extension, or our own RAW development. */
-enum class PhotoEngine { XIAOMI, XIAOMI_HDR, OBSCURA }
+/**
+ * Who makes the still photo: the maker's pipeline, its HDR extension, our own RAW development,
+ * or the processing dial (the maker's picture and ours from one shot, mixed after it).
+ */
+enum class PhotoEngine { XIAOMI, XIAOMI_HDR, OBSCURA, DIAL }
 
 /** Tone curve the ISP uses for preview and the YUV time modes (RAW photos always use ours). */
 enum class ToneMode(val label: String) { OURS("שלנו"), DEVICE("של המכשיר"), LINEAR("לינארי") }

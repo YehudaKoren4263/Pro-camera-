@@ -112,6 +112,20 @@ class Lut(val size: Int, val data: FloatArray) {
             ((outG * 255f).roundToInt().coerceIn(0, 255) shl 8) or (outB * 255f).roundToInt().coerceIn(0, 255)
     }
 
+    /** Trilinear lookup of a display colour 0..1. */
+    fun sample(r: Float, g: Float, b: Float, out: FloatArray) {
+        val m = size - 1
+        val x = r.coerceIn(0f, 1f) * m; val y = g.coerceIn(0f, 1f) * m; val z = b.coerceIn(0f, 1f) * m
+        val i = x.toInt().coerceAtMost(m - 1); val j = y.toInt().coerceAtMost(m - 1); val k = z.toInt().coerceAtMost(m - 1)
+        val fx = x - i; val fy = y - j; val fz = z - k
+        for (c in 0..2) {
+            var s = 0f
+            for (dz in 0..1) for (dy in 0..1) for (dx in 0..1)
+                s += data[(((k + dz) * size + j + dy) * size + i + dx) * 3 + c] * (if (dx == 1) fx else 1 - fx) * (if (dy == 1) fy else 1 - fy) * (if (dz == 1) fz else 1 - fz)
+            out[c] = s
+        }
+    }
+
     /** Entry (r, g, b) indices as ARGB, for building a GPU texture. */
     fun argbAt(r: Int, g: Int, b: Int): Int {
         val i = ((b * size + g) * size + r) * 3

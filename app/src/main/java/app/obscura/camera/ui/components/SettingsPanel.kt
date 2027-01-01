@@ -52,8 +52,13 @@ fun SettingsPanel(s: CameraUiState, a: CameraActions, version: String, modifier:
             item { Choice("הצעות קומפוזיציה", yesNo, s.coachOn, "בועה שקופה עם רעיון לקומפוזיציה, פעם בכמה שניות.") { if (it != s.coachOn) a.toggleCoach() } }
 
             item { Head("תמונה") }
-            item { Choice("מנוע צילום", listOf("Xiaomi" to app.obscura.camera.camera.PhotoEngine.XIAOMI, "Xiaomi HDR" to app.obscura.camera.camera.PhotoEngine.XIAOMI_HDR, "RAW שלנו" to app.obscura.camera.camera.PhotoEngine.OBSCURA), s.engine,
-                "Xiaomi: העיבוד של הטלפון ועליו הפריסטים שלנו. HDR: צינור ה-HDR והלילה שלהם, בזום 1× ובהגדרות אוטומטיות. RAW שלנו: 50MP בלי הצבעים של Xiaomi.") { a.setEngine(it) } }
+            item { Choice("מנוע צילום", listOf("Xiaomi" to app.obscura.camera.camera.PhotoEngine.XIAOMI, "Xiaomi HDR" to app.obscura.camera.camera.PhotoEngine.XIAOMI_HDR, "מחוון" to app.obscura.camera.camera.PhotoEngine.DIAL, "RAW שלנו" to app.obscura.camera.camera.PhotoEngine.OBSCURA), s.engine,
+                "Xiaomi: העיבוד של הטלפון ועליו הפריסטים שלנו. מחוון: כל צילום נשמר בשני פיתוחים, ובגלריה בוחרים כמה עיבוד. HDR: צינור ה-HDR והלילה שלהם, בזום 1× ובהגדרות אוטומטיות. RAW שלנו: 50MP בלי הצבעים של Xiaomi.") { a.setEngine(it) } }
+            if (s.engine == app.obscura.camera.camera.PhotoEngine.DIAL)
+                item { Choice("מחוון: התחלה", listOf("מעובד" to 0f, "מאוזן" to 0.4f, "טבעי" to 0.8f), listOf(0f, 0.4f, 0.8f).minByOrNull { kotlin.math.abs(it - s.dialDefault) }!!,
+                    "איך ייראה צילום חדש לפני שנגעת במחוון. 20 הצילומים האחרונים נשארים פתוחים לכיוון.") { a.setDialDefault(it) } }
+            item { Choice("מד-אור דרך המראה", yesNo, s.meterLook, "החשיפה נמדדת דרך הפריסט שבחרת ומתוקנת לפני הצילום, כדי שלא ישרוף שמיים ולא יקבור צללים.") { a.setMeterLook(it) } }
+            item { Choice("צבע אחיד בעדשות", yesNo, s.matchLenses, "במעבר בין עדשות האפליקציה משווה את אותה סצנה ולומדת ליישר את הצבע לעדשה הראשית.") { a.setMatchLenses(it) } }
             item { Choice("רזולוציה (RAW שלנו)", listOf("50MP" to true, "חיישן" to false), s.hiRes, "50MP: מיזוג פריימי RAW, פחות רעש ויותר פרטים.") { if (it != s.hiRes) a.toggleHiRes() } }
             item { Choice("בהירות התמונה", listOf("-1" to -1f, "-½" to -0.5f, "רגיל" to 0f, "+½" to 0.5f), s.brightness,
                 "אם הצילומים יוצאים בהירים או כהים לטעמך. חל על מנוע RAW שלנו; במנועי Xiaomi כוון עם EV.") { a.setBrightness(it) } }

@@ -162,7 +162,7 @@ private fun LiveStrip(s: CameraUiState) {
 
 @Composable
 private fun Explain(text: String) =
-    Txt(text, Ob.LabelHe.copy(color = Ob.Smoke, fontSize = 11.sp), Modifier.fillMaxWidth().padding(start = Ob.gutter + 104.dp, end = Ob.gutter, bottom = 6.dp), maxLines = 2)
+    Txt(text, Ob.LabelHe.copy(color = Ob.Smoke, fontSize = 11.sp), Modifier.fillMaxWidth().padding(start = Ob.gutter + 104.dp, end = Ob.gutter, bottom = 6.dp), maxLines = 3)
 
 @Composable
 fun <T> Choice(label: String, options: List<Pair<String, T>>, selected: T, explain: String? = null, onSelect: (T) -> Unit) {

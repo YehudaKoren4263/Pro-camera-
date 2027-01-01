@@ -26,6 +26,12 @@ import app.obscura.camera.time.TimeMode
 import app.obscura.camera.time.TimeSession
 import app.obscura.camera.time.YuvFrame
 import app.obscura.camera.camera.RawDevelop
+import app.obscura.camera.camera.PresetStore
+import app.obscura.camera.camera.DialStore
+import app.obscura.camera.camera.LensMatch
+import app.obscura.camera.camera.LookMeter
+import app.obscura.camera.camera.PresetImport
+import app.obscura.camera.camera.Cameras
 import app.obscura.camera.camera.Looks
 import app.obscura.camera.camera.PhotoEngine
 import app.obscura.camera.time.FrameOps
@@ -52,6 +58,8 @@ sealed interface UiEvent {
     data class ViewImage(val uri: Uri) : UiEvent
     data class ShareJson(val uri: Uri) : UiEvent
     data class ShareImage(val uri: Uri) : UiEvent
+    /** Open the system file picker for Lightroom presets and LUTs. */
+    data object PickPresets : UiEvent
 }
 
 class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, CameraController.Listener {
@@ -119,7 +127,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         if (!resumed || !s.hasPermission) return
         val lens = s.activeLens ?: return
         controller.look = s.look
-        controller.update(s.settings, s.natural)
+        controller.update(effective(s), s.natural)
         // RAW is always streamed for photos: we develop it ourselves. The format toggle only
         // decides whether the DNG is also kept.
         if (s.mode == Mode.PORTRAIT && s.portraitLive) {
@@ -131,11 +139,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         }
         if (wantsHdr(s)) {
             _state.update { it.copy(live = LiveReadout()) }
-            controller.openExtension(lens.cameraId, lens, t, 1f, bokeh = false)
+            // The maker's pipelines run on the logical back camera, also when the main lens is
+            // listed under its own id (as on the 15T, where 1x is camera 2).
+            controller.openExtension(if (s.selfie) lens.cameraId else logicalBack(s) ?: lens.cameraId, lens, t, 1f, bokeh = false)
             return
         }
         // RAW is streamed only when someone will use it: our engine, a DNG, or the other modes.
-        val raw = s.mode != Mode.PHOTO || s.engine == PhotoEngine.OBSCURA || s.format == OutputFormat.RAW_JPEG
+        val raw = s.mode != Mode.PHOTO || s.engine == PhotoEngine.OBSCURA || s.engine == PhotoEngine.DIAL || s.format == OutputFormat.RAW_JPEG
         controller.open(lens, t, raw, time = s.mode.time)
     }
 
@@ -148,11 +158,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         val lens = s.activeLens ?: return false
         val m = s.settings
         return s.mode == Mode.PHOTO && s.engine == PhotoEngine.XIAOMI_HDR && !hdrFailed && s.format == OutputFormat.JPEG &&
-            lens.physicalId == null && (s.selfie || lens.cameraId == "0") &&
+            (s.selfie || (abs(ratio(lens, s) - 1f) < 0.03f && logicalBack(s) != null)) &&
             abs((if (s.selfie) s.zoom else s.zoom / ratio(lens, s)) - 1f) < 0.02f &&
             !m.manualExposure && m.evIndex == 0 && m.kelvin == null && m.wb == app.obscura.camera.camera.WhiteBalance.AUTO &&
             m.focusDiopters == null && !m.torch
     }
+
+    /** The back camera the maker's extensions are registered on. */
+    private fun logicalBack(s: CameraUiState): String? = s.report?.cameras?.firstOrNull { it.id == "0" && it.listed }?.id
 
     /** Reopens the camera when zoom or a setting moves us into or out of the maker's HDR. */
     private fun syncHdr() { val s = _state.value; if (s.engine == PhotoEngine.XIAOMI_HDR && s.mode == Mode.PHOTO && wantsHdr(s) != s.vendorLive) open() }
@@ -222,6 +235,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     override fun pinchZoom(factor: Float) = setZoom(_state.value.zoom * factor)
 
     private fun switchLens(key: String) {
+        rememberForLens()
         _state.update { s ->
             val lens = s.lenses.firstOrNull { it.key == key }
             // Sensor ranges differ per lens: keep the creative choices, drop absolute exposure values.
@@ -233,6 +247,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         }
         // A double exposure may mix lenses: the first frame stays.
         if (doubleFirst != null) notify("הפריים הראשון נשמר. צלם את השני בכל עדשה")
+        applyLook()
         open()
     }
 
@@ -249,6 +264,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         }
         controller.setZoom(1f)
         coach.reset()
+        applyLook()
         open()
         notify(if (selfie) "סלפי" + if (doubleFirst != null) " · הפריים הראשון של החשיפה הכפולה נשמר" else "" else "מצלמה אחורית")
     }
@@ -269,13 +285,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     /** Called with the small upright preview (about 96 x 128), ~5 times a second. */
     /** The last small preview frame: what the photographer is looking at (for tone matching). */
     @Volatile private var seen: IntArray? = null
+    @Volatile private var seenZoom = 1f
 
     fun onPreviewPixels(px: IntArray, w: Int, h: Int) {
-        seen = px
-        if (_state.value.looksOpen) refreshLookThumbs(px, w, h)
+        seen = px; seenZoom = _state.value.zoom
+        if (_state.value.looksOpen || _state.value.look.baseId !in _state.value.lookThumbs) refreshLookThumbs(px, w, h)
+        meterThroughLook(px, w, h)
+        learnLens(px, w, h)
         val s = _state.value
         val busy = s.capturing || s.gallery != null || s.studio != null || s.proOpen || s.sensorOpen || s.looksOpen ||
-            s.activeControl != null || s.portrait != null || s.settingsOpen
+            s.activeControl != null || s.portrait != null || s.settingsOpen || s.looksOpen
         if (!s.coachOn || busy) {
             if (s.coachTip != null) _state.update { it.copy(coachTip = null) }
             return
@@ -312,6 +331,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 Mode.PHOTO -> when {
                     _state.value.engine == PhotoEngine.XIAOMI -> "צילום · העיבוד של Xiaomi"
                     _state.value.engine == PhotoEngine.XIAOMI_HDR -> "צילום · HDR של Xiaomi"
+                    _state.value.engine == PhotoEngine.DIAL -> "צילום · מחוון עיבוד: טבעי ומעובד מאותו רגע"
                     _state.value.hiRes -> "צילום · 50MP מ-8 פריימי RAW, צבע שלנו"
                     else -> "צילום · RAW אחד, צבע שלנו"
                 }
@@ -356,7 +376,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         pushSettings()
     }
 
-    private fun pushSettings() { _state.value.let { controller.update(it.settings, it.natural) }; syncHdr() }
+    private fun pushSettings() { _state.value.let { controller.update(effective(it), it.natural) }; syncHdr() }
 
     override fun toggleFormat() {
         if (_state.value.mode.time) { notify("במצבי זמן התוצאה נשמרת כ-JPEG"); return }
@@ -379,55 +399,241 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         notify(if (_state.value.natural) "טבעי: בלי חידוד, הפחתת רעש מינימלית" else "עיבוד המכשיר הוחזר")
     }
 
-    override fun toggleLooks() = _state.update { it.copy(looksOpen = !it.looksOpen, activeControl = null) }
-    // ---- Looks: strength, favourites, live thumbnails, remembered between sessions ----------
+    override fun toggleLooks() {
+        thumbsAt = 1L
+        _state.update { it.copy(looksOpen = !it.looksOpen, cameraOpen = null, activeControl = null) }
+    }
+    override fun openCamera(id: String?) { thumbsAt = 1L; _state.update { it.copy(cameraOpen = id) } }
+
+    /** Back closes the top sheet, one level at a time. */
+    val canGoBack: Boolean get() = _state.value.let { it.studio != null || it.portrait != null || it.gallery != null || it.looksOpen || it.sensorOpen || it.proOpen || it.settingsOpen || it.activeControl != null }
+    fun back() {
+        val s = _state.value
+        when {
+            s.studio != null -> closeStudio()
+            s.portrait != null -> closePortrait()
+            s.gallery != null -> closeGallery()
+            s.looksOpen -> if (s.cameraOpen != null) openCamera(null) else toggleLooks()
+            s.sensorOpen -> toggleSensor()
+            s.proOpen -> closePro()
+            s.settingsOpen -> closeSettings()
+            s.activeControl != null -> _state.update { it.copy(activeControl = null) }
+        }
+    }
+
+    // ---- Looks: tuning, favourites, live thumbnails, remembered between sessions -------------
 
     private val prefs = app.getSharedPreferences("obscura", android.content.Context.MODE_PRIVATE)
     private val strengths = HashMap<String, Float>()
+    /** Grain and vignette the photographer set for a look, when different from its own. */
+    private val textures = HashMap<String, Pair<Float, Float>>()
+    private val presets = PresetStore(app)
+    private val dials = DialStore(app)
+    /** Colour gains that bring each lens to the main one, learnt at lens switches. */
+    private val lensGains = HashMap<String, FloatArray>()
 
     init {
         runCatching {
             prefs.getString("strengths", "")!!.split(';').filter { it.contains('=') }.forEach { e ->
                 val (k, v) = e.split('='); strengths[k] = v.toFloat()
             }
-            val favs = prefs.getStringSet("favorites", emptySet())!!.toSet()
-            val last = Looks.ALL.firstOrNull { it.id == prefs.getString("look", "neutral") } ?: Looks.NEUTRAL
-            val st = strengths[last.id] ?: 1f
-            val eff = last.withStrength(st)
-            controller.look = eff
-            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f), brightness = prefs.getFloat("brightness", 0f),
+            prefs.getString("textures", "")!!.split(';').filter { it.contains('=') }.forEach { e ->
+                val (k, v) = e.split('='); val (g, n) = v.split(','); textures[k] = g.toFloat() to n.toFloat()
+            }
+            prefs.getString("lensGains", "")!!.split(';').filter { it.contains('=') }.forEach { e ->
+                val (k, v) = e.split('='); lensGains[k] = LensMatch.normal(v.split(',').map { it.toFloat() }.toFloatArray().also { require(it.size == 3) })
+            }
+        }
+        Looks.user = runCatching { presets.load() }.getOrDefault(emptyList())
+        runCatching {
+            val last = Looks.find(prefs.getString("look", "neutral")) ?: Looks.NEUTRAL
+            _state.update { it.copy(look = last, userLooks = Looks.user, favorites = prefs.getStringSet("favorites", emptySet())!!.toSet(),
+                localTone = prefs.getFloat("localTone", 0.5f), brightness = prefs.getFloat("brightness", 0f),
+                meterLook = prefs.getBoolean("meterLook", true), matchLenses = prefs.getBoolean("matchLenses", true), dialDefault = prefs.getFloat("dialDefault", 0.4f),
                 engine = runCatching { PhotoEngine.valueOf(prefs.getString("engine", "XIAOMI")!!) }.getOrDefault(PhotoEngine.XIAOMI)) }
+            applyLook()
         }
     }
 
     private fun saveLookPrefs() {
         prefs.edit().putString("strengths", strengths.entries.joinToString(";") { "${it.key}=${it.value}" })
+            .putString("textures", textures.entries.joinToString(";") { "${it.key}=${it.value.first},${it.value.second}" })
             .putStringSet("favorites", _state.value.favorites).putString("look", _state.value.look.baseId)
             .putFloat("localTone", _state.value.localTone).apply()
     }
 
-    override fun selectLook(look: Look) {
-        val st = strengths[look.baseId] ?: 1f
-        val eff = look.withStrength(st)
+    /** A look as it will be used now: the photographer's tuning, and the active lens's colour. */
+    private fun tuned(base: Look, s: CameraUiState = _state.value): Look {
+        val t = textures[base.id]
+        val lens = if (!s.matchLenses || s.selfie) null else s.activeLensKey?.let { lensGains[it] }
+        return base.tuned(strengths[base.id] ?: 1f, t?.first, t?.second, lens)
+    }
+
+    /** Puts the chosen look (or [base]) on the viewfinder and on the next photo. */
+    private fun applyLook(base: Look = Looks.find(_state.value.look.baseId) ?: Looks.NEUTRAL) {
+        val eff = tuned(base)
         controller.look = eff
-        _state.update { it.copy(look = eff, lookStrength = st) }
+        _state.update { it.copy(look = eff, lookStrength = strengths[base.id] ?: 1f) }
+    }
+
+    override fun selectLook(look: Look) {
+        val base = Looks.find(look.baseId) ?: return
+        applyLook(base)
+        meter.reset(_state.value.lookEv)
+        if (base.isNeutral) setLookEv(0f)
         saveLookPrefs()
     }
 
-    private var strengthJob: Job? = null
+    override fun stepLook(by: Int) {
+        val now = _state.value.look
+        val ring = Cameras.neighbours(now)
+        if (ring.size < 2) { toggleLooks(); return }
+        val i = ring.indexOfFirst { it.id == now.baseId }.coerceAtLeast(0)
+        selectLook(ring[(i + by + ring.size) % ring.size])
+    }
+
+    private var tuneJob: Job? = null
+    /** Blending a LUT is quick, but a slider sends many values: apply the latest only. */
+    private fun retune() {
+        tuneJob?.cancel()
+        tuneJob = viewModelScope.launch(Dispatchers.Default) { delay(40); applyLook(); saveLookPrefs() }
+    }
+
     override fun setLookStrength(s: Float) {
-        val base = Looks.ALL.firstOrNull { it.id == _state.value.look.baseId } ?: return
-        strengths[base.id] = s
+        if (_state.value.look.baseId == "neutral") return
+        strengths[_state.value.look.baseId] = s
         _state.update { it.copy(lookStrength = s) }
-        // Blending a LUT is quick, but a slider sends many values: apply the latest only.
-        strengthJob?.cancel()
-        strengthJob = viewModelScope.launch(Dispatchers.Default) {
-            delay(40)
-            val eff = base.withStrength(s)
-            controller.look = eff
-            _state.update { it.copy(look = eff) }
-            saveLookPrefs()
+        retune()
+    }
+
+    override fun setLookTexture(grain: Float, vignette: Float) { textures[_state.value.look.baseId] = grain to vignette; retune() }
+
+    override fun resetLook() {
+        val id = _state.value.look.baseId; strengths.remove(id); textures.remove(id)
+        applyLook(); saveLookPrefs()
+    }
+
+    // ---- Imported presets ----------------------------------------------------------------------
+
+    override fun importPresets() { _events.tryEmit(UiEvent.PickPresets) }
+
+    fun importPresets(uris: List<Uri>) {
+        if (uris.isEmpty() || _state.value.importing) return
+        _state.update { it.copy(importing = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val added = ArrayList<Look>(); var failed = 0; var partial = 0
+            for (uri in uris.take(PresetImport.MAX_PRESETS)) {
+                try {
+                    val r = PresetImport.read(displayName(uri), readCapped(uri))
+                    failed += r.failed.size + if (r.presets.isEmpty() && r.failed.isEmpty()) 1 else 0
+                    for (p in r.presets) { added += presets.save(p); if (p.dropped.isNotEmpty()) partial++ }
+                } catch (e: Throwable) { android.util.Log.w("Presets", "import", e); failed++ }
+            }
+            if (added.isNotEmpty()) Looks.user = presets.load()
+            _state.update { it.copy(importing = false, userLooks = Looks.user) }
+            if (added.isNotEmpty()) {
+                selectLook(added.first())
+                thumbsAt = 1L
+                _state.update { it.copy(looksOpen = true, cameraOpen = Cameras.MINE, settingsOpen = false, gallery = null) }
+            }
+            notify(when {
+                added.isEmpty() -> "לא מצאתי פריסט בקובץ. נתמכים: xmp, dng, lrtemplate, cube ו-zip"
+                else -> (if (added.size == 1) "${added[0].name} נוסף" else "${added.size} פריסטים נוספו") +
+                    (if (partial > 0) " · ב-$partial יש הגדרות שלא עברו" else "") + (if (failed > 0) " · $failed קבצים לא נקראו" else "")
+            })
         }
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        getApplication<Application>().contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Preset"
+
+    private fun readCapped(uri: Uri): ByteArray {
+        val max = PresetImport.MAX_FILE
+        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024)
+        (getApplication<Application>().contentResolver.openInputStream(uri) ?: error("unreadable")).use { i ->
+            while (true) { val n = i.read(buf); if (n < 0) break; require(out.size() + n <= max) { "too large" }; out.write(buf, 0, n) }
+        }
+        return out.toByteArray()
+    }
+
+    override fun deletePreset(look: Look) {
+        val id = look.baseId
+        presets.delete(id); strengths.remove(id); textures.remove(id)
+        Looks.user = Looks.user.filter { it.id != id }
+        _state.update { it.copy(userLooks = Looks.user, favorites = it.favorites - id) }
+        if (_state.value.look.baseId == id) selectLook(Looks.NEUTRAL) else saveLookPrefs()
+        notify("${look.name} נמחק")
+    }
+
+    // ---- The light meter that looks through the preset -----------------------------------------
+
+    private val meter = LookMeter.Smoother()
+    private var meterAt = 0L
+
+    /** The photographer's settings plus the look's exposure correction. */
+    private fun effective(s: CameraUiState): app.obscura.camera.camera.ManualSettings {
+        val step = s.activeInfo?.evStep ?: 0f
+        if (!meterActive(s) || s.lookEv == 0f || step <= 0f) return s.settings
+        val r = s.activeInfo?.evRange ?: return s.settings
+        return s.settings.copy(evIndex = (s.settings.evIndex + Math.round(s.lookEv / step)).coerceIn(r.first, r.last))
+    }
+
+    private fun meterActive(s: CameraUiState) = s.meterLook && !s.look.isNeutral && !s.settings.manualExposure && !s.settings.aeLock &&
+        !s.vendorLive && !s.bokehLive && s.mode != Mode.DOUBLE
+
+    private fun setLookEv(v: Float) {
+        if (_state.value.lookEv == v) return
+        _state.update { it.copy(lookEv = v) }
+        _state.value.let { controller.update(effective(it), it.natural) }
+    }
+
+    private fun meterThroughLook(px: IntArray, w: Int, h: Int) {
+        val s = _state.value
+        if (s.capturing || s.comparing) return
+        if (!meterActive(s)) { if (s.lookEv != 0f) { meter.reset(); setLookEv(0f) }; return }
+        // Slower than the camera's own meter: each step must settle before the next reading.
+        val now = System.currentTimeMillis(); if (now - meterAt < 700) return
+        meterAt = now
+        setLookEv(meter.next(LookMeter.suggest(px, w, h, s.look, s.lookEv)))
+    }
+
+    override fun setMeterLook(on: Boolean) { _state.update { it.copy(meterLook = on) }; prefs.edit().putBoolean("meterLook", on).apply(); if (!on) { meter.reset(); setLookEv(0f) } }
+
+    // ---- One colour across the lenses ----------------------------------------------------------
+
+    private class Before(val px: IntArray, val zoom: Float, val lens: String, val at: Long)
+    private var before: Before? = null
+
+    /** The last view of the lens we are leaving (not when the scene was not being shown). */
+    private fun rememberForLens() {
+        val s = _state.value; val px = seen; val k = s.activeLensKey
+        before = if (px == null || k == null || s.selfie || s.settings.kelvin != null || s.capturing) null else Before(px.copyOf(), seenZoom, k, System.currentTimeMillis())
+    }
+
+    private fun learnLens(px: IntArray, w: Int, h: Int) {
+        val b = before ?: return; val s = _state.value
+        val age = System.currentTimeMillis() - b.at
+        // White balance needs about a second on the new lens; after three the scene has moved on.
+        if (age < 1300) return
+        before = null
+        val k = s.activeLensKey ?: return
+        if (age > 3500 || s.selfie || s.capturing || k == b.lens || !s.matchLenses) return
+        val g = LensMatch.gains(b.px, b.zoom, px, s.zoom, w, h) ?: return
+        // The main lens is the reference: the other one learns, whichever way we switched.
+        val main = s.lenses.minByOrNull { abs(ratio(it, s) - 1f) }?.key
+        val (who, want) = if (k == main) b.lens to FloatArray(3) { 1f / g[it] }
+            else k to FloatArray(3) { g[it] * (lensGains[b.lens]?.takeIf { _ -> b.lens != main }?.get(it) ?: 1f) }
+        val old = lensGains[who]
+        lensGains[who] = LensMatch.normal(FloatArray(3) { if (old == null) want[it] else (old[it] + want[it]) / 2 })
+        prefs.edit().putString("lensGains", lensGains.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" }).apply()
+        if (who == k) applyLook()
+    }
+
+    override fun setMatchLenses(on: Boolean) {
+        _state.update { it.copy(matchLenses = on) }; prefs.edit().putBoolean("matchLenses", on).apply()
+        if (!on) { lensGains.clear(); prefs.edit().remove("lensGains").apply() }
+        applyLook()
     }
 
     override fun toggleFavorite(look: Look) {
@@ -450,12 +656,18 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         val small = IntArray(tw * th) { i -> px[(i / tw) * 2 * w + (i % tw) * 2] }
         viewModelScope.launch(Dispatchers.Default) {
             val out = HashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
-            for (lk in Looks.ALL) {
+            val st = _state.value
+            // Only what is on screen: the shelf's covers and the kit, or the open camera.
+            val show = when (val c = Cameras.body(st.cameraOpen)) {
+                null -> Cameras.SHELF.mapNotNull { it.looks.firstOrNull() } + st.favorites.mapNotNull(Looks::find) + st.userLooks.take(1) + listOfNotNull(Looks.find(st.look.baseId))
+                else -> c.looks
+            }.distinct().take(120)
+            for (lk in show) {
                 val lut = lk.lut; val spec = lk.spec
                 val a = IntArray(small.size) { i -> if (lk.isNeutral) small[i] else app.obscura.camera.camera.LookFx.apply(small[i], i % tw, i / tw, tw, th, lut, spec) }
                 out[lk.id] = Bitmap.createBitmap(a, tw, th, Bitmap.Config.ARGB_8888).asImageBitmap()
             }
-            _state.update { it.copy(lookThumbs = out) }
+            _state.update { it.copy(lookThumbs = if (it.cameraOpen == st.cameraOpen) out else it.lookThumbs + out) }
         }
     }
 
@@ -474,6 +686,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 else -> {
                     _state.update { it.copy(capturing = true) }
                     controller.keepDng = s.format == OutputFormat.RAW_JPEG
+                    controller.dialShot = s.engine == PhotoEngine.DIAL && controller.canDevelopRaw
                     controller.jpegRetouch = if (s.selfie) s.retouch else 0f
                     controller.capture()
                     if (s.engine == PhotoEngine.OBSCURA) notify("אין RAW בעדשה הזו: צבעי המכשיר")
@@ -818,7 +1031,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     override fun compare(on: Boolean) {
         _state.update { it.copy(comparing = on) }
         val s = _state.value
-        controller.update(if (on) app.obscura.camera.camera.ManualSettings() else s.settings, if (on) false else s.natural)
+        controller.update(if (on) app.obscura.camera.camera.ManualSettings() else effective(s), if (on) false else s.natural)
     }
 
     override fun openSettings() { controller.dumpResults = true; _state.update { it.copy(settingsOpen = true, activeControl = null, looksOpen = false) } }
@@ -921,6 +1134,126 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         }
     }
 
+    // ---- Processing dial -----------------------------------------------------------------------
+
+    private val dialQueue = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * The maker's photo is already saved. In the background the RAW becomes its natural twin; if
+     * the photographer's dial does not start at the maker's end, the photo is then re-mixed.
+     */
+    override fun onDialShot(photo: Uri, jpeg: ByteArray, raw: app.obscura.camera.camera.RawFrame, meta: app.obscura.camera.camera.RawMeta,
+                            orientation: Int, zoom: Float, look: Look, retouch: Float) {
+        val id = runCatching { android.content.ContentUris.parseId(photo) }.getOrNull() ?: return
+        val start = _state.value.dialDefault
+        viewModelScope.launch(Dispatchers.Default) {
+            dialQueue.lock()
+            try {
+                val src = decodeBytes(jpeg, 0) ?: return@launch
+                val vendor = YuvImages.fromBitmap(src); src.recycle()
+                val dev = FrameOps.rotate(RawDevelop.develop(raw, meta, RawDevelop.centerCrop(raw.w, raw.h, zoom)), orientation)
+                val n = app.obscura.camera.camera.ProcessingDial.natural(vendor, dev)
+                dials.put(id, jpeg, look.id, start, retouch) { f ->
+                    val b = YuvImages.toBitmap(n.frame, 0)
+                    f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 96, it) }; b.recycle()
+                } ?: return@launch
+                rememberLook(look)
+                if (start > 0.01f) renderDial(photo, id, start)
+                _state.value.gallery?.let { g -> if (g.items.getOrNull(g.index) == photo) loadGalleryImage(g.index) }
+            } catch (e: Throwable) {
+                // The maker's photo stays as it was saved.
+                android.util.Log.w("Dial", "natural twin failed", e); notify("מחוון העיבוד לא הוכן לתמונה הזו. התמונה עצמה נשמרה")
+            } finally { dialQueue.unlock() }
+        }
+    }
+
+    /** Looks as they were at the shot (their tuning is part of the id), for re-mixing later. */
+    private val shotLooks = HashMap<String, Look>()
+    private fun rememberLook(l: Look) { synchronized(shotLooks) { if (shotLooks.size > 40) shotLooks.clear(); shotLooks[l.id] = l } }
+    private fun lookOf(id: String): Look = synchronized(shotLooks) { shotLooks[id] } ?: run {
+        val base = Looks.find(id.substringBefore('@').substringBefore('~').substringBefore('#')) ?: return Looks.NEUTRAL
+        val st = Regex("@(\\d+)").find(id)?.groupValues?.get(1)?.toFloat()?.div(100) ?: 1f
+        val tx = Regex("~g(\\d+)v(\\d+)").find(id)?.groupValues
+        val lens = id.substringAfter('#', "").takeIf { it.isNotEmpty() }?.split('_')?.mapNotNull { it.toFloatOrNull()?.div(1000) }?.takeIf { it.size == 3 }?.toFloatArray()
+        base.tuned(st, tx?.get(1)?.toFloat()?.div(100), tx?.get(2)?.toFloat()?.div(100), lens).also(::rememberLook)
+    }
+
+    private fun decodeBytes(b: ByteArray, maxSide: Int): Bitmap? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 28) android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(b))) { dec, info, _ ->
+            val m = maxOf(info.size.width, info.size.height)
+            if (maxSide in 1 until m) { val k = maxSide.toFloat() / m; dec.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt()) }
+            dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE; dec.isMutableRequired = true
+        } else null
+    }.getOrNull()
+
+    /** Mixes [b] into [a] in place at [t], then the look. */
+    private fun mixInto(a: Bitmap, b: Bitmap, t: Float, retouch: Float, look: Look) {
+        val w = a.width; val h = minOf(a.height, b.height); val band = 32
+        require(b.width == w)
+        java.util.stream.IntStream.range(0, (h + band - 1) / band).parallel().forEach { i ->
+            val y0 = i * band; val n = minOf(band, h - y0); val p = IntArray(w * n); val q = IntArray(w * n)
+            a.getPixels(p, 0, w, 0, y0, w, n); b.getPixels(q, 0, w, 0, y0, w, n)
+            app.obscura.camera.camera.ProcessingDial.mix(p, q, t, p); a.setPixels(p, 0, w, 0, y0, w, n)
+        }
+        if (retouch > 0f) app.obscura.camera.camera.Retouch.apply(a, retouch)
+        MediaSaver.applyLookInPlace(a, look)
+    }
+
+    private fun renderDial(photo: Uri, id: Long, t: Float): Boolean {
+        val e = dials.get(id) ?: return false
+        val jpeg = e.vendor.readBytes()
+        val a = decodeBytes(jpeg, 0) ?: return false; val b = decodeBytes(e.natural.readBytes(), 0) ?: return false
+        // The natural twin has even dimensions; a JPEG with an odd side loses that last line.
+        val base = if (a.width == b.width) a else Bitmap.createBitmap(a, 0, 0, b.width, b.height).let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
+        val look = lookOf(e.lookId)
+        mixInto(base, b, t, e.retouch, look); b.recycle()
+        val ok = MediaSaver.replace(getApplication(), photo, base, jpeg, look, _state.value.jpegQuality); base.recycle()
+        if (ok) { e.setDial(t); galleryCache.remove(photo) }
+        return ok
+    }
+
+    override fun setDialDefault(v: Float) { _state.update { it.copy(dialDefault = v) }; prefs.edit().putFloat("dialDefault", v).apply() }
+
+    private var dialJob: Job? = null
+    private var dialSmall: Triple<Long, Bitmap, Bitmap>? = null
+
+    override fun galleryDial(v: Float) {
+        val g = _state.value.gallery ?: return
+        if (g.dial == null || g.saving) return
+        val id = g.items.getOrNull(g.index)?.let { runCatching { android.content.ContentUris.parseId(it) }.getOrNull() } ?: return
+        _state.update { it.copy(gallery = g.copy(dial = v, dialChanged = true)) }
+        // Conflated: while one preview is being mixed, only the newest position waits.
+        if (dialJob?.isActive == true) return
+        dialJob = viewModelScope.launch(Dispatchers.Default) {
+            val e = dials.get(id) ?: return@launch
+            val pair = dialSmall?.takeIf { it.first == id } ?: run {
+                val a = decodeBytes(e.vendor.readBytes(), 1280) ?: return@launch; val b0 = decodeBytes(e.natural.readBytes(), 1280) ?: return@launch
+                val b = if (b0.width == a.width && b0.height == a.height) b0 else Bitmap.createScaledBitmap(b0, a.width, a.height, true)
+                Triple(id, a, b).also { dialSmall = it }
+            }
+            val look = lookOf(e.lookId); var done = -1f
+            while (true) {
+                val cur = _state.value.gallery?.takeIf { it.index == g.index } ?: break
+                val t = cur.dial ?: break; if (t == done) break
+                val out = pair.second.copy(Bitmap.Config.ARGB_8888, true); mixInto(out, pair.third, t, e.retouch, look); done = t
+                _state.update { s -> s.gallery?.takeIf { it.index == g.index }?.let { s.copy(gallery = it.copy(image = out.asImageBitmap())) } ?: s }
+            }
+        }
+    }
+
+    override fun galleryDialSave() {
+        val g = _state.value.gallery ?: return; val t = g.dial ?: return
+        val uri = g.items.getOrNull(g.index) ?: return; val id = runCatching { android.content.ContentUris.parseId(uri) }.getOrNull() ?: return
+        if (g.saving) return
+        _state.update { it.copy(gallery = g.copy(saving = true)) }
+        viewModelScope.launch(Dispatchers.Default) {
+            dialQueue.lock()
+            val ok = try { renderDial(uri, id, t) } catch (e: Throwable) { android.util.Log.w("Dial", "save", e); false } finally { dialQueue.unlock() }
+            _state.update { s -> s.gallery?.takeIf { it.index == g.index }?.let { s.copy(gallery = it.copy(saving = false, dialChanged = !ok)) } ?: s }
+            notify(if (ok) "נשמר. אפשר לכוון שוב מתי שתרצה" else "השמירה נכשלה. התמונה המקורית לא השתנתה")
+        }
+    }
+
     /** This app's JPEGs, newest first (an app always sees its own MediaStore entries). */
     private fun queryPhotos(): List<Uri> {
         val cr = getApplication<Application>().contentResolver
@@ -958,6 +1291,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
             }
             // 2. The sharp version.
             val bmp = cached ?: galleryBitmap(uri)
+            val dial = runCatching { dials.get(android.content.ContentUris.parseId(uri))?.dial }.getOrNull()
             val info = runCatching {
                 getApplication<Application>().contentResolver.query(uri, arrayOf(
                     android.provider.MediaStore.MediaColumns.WIDTH, android.provider.MediaStore.MediaColumns.HEIGHT,
@@ -968,7 +1302,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                     }
                 }
             }.getOrNull()
-            if (isActive) _state.update { s -> s.gallery?.takeIf { it.index == i }?.let { s.copy(gallery = it.copy(image = bmp?.asImageBitmap(), info = info, loading = false)) } ?: s }
+            if (isActive) _state.update { s -> s.gallery?.takeIf { it.index == i }?.let { s.copy(gallery = it.copy(image = bmp?.asImageBitmap(), info = info, loading = false, dial = dial, dialChanged = false)) } ?: s }
             // 3. Neighbours ready before the next swipe.
             for (j in listOf(i + 1, i - 1)) { if (!isActive) break; items.getOrNull(j)?.let { galleryBitmap(it) } }
         }
@@ -981,7 +1315,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         if (k == g.index) return
         // Already decoded (a neighbour was prefetched): show it in the same frame as the swipe.
         val ready = g.items.getOrNull(k)?.let { galleryCache.get(it) }?.asImageBitmap()
-        _state.update { it.copy(gallery = g.copy(index = k, image = ready, info = null, loading = ready == null)) }
+        _state.update { it.copy(gallery = g.copy(index = k, image = ready, info = null, loading = ready == null, dial = null, dialChanged = false, saving = false)) }
         loadGalleryImage(k)
     }
     override fun galleryLight() { _state.value.gallery?.let { g -> g.items.getOrNull(g.index)?.let(::openStudioFor) } }

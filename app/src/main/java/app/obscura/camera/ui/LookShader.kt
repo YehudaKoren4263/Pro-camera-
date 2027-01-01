@@ -46,7 +46,10 @@ object LookShader {
         }
     """
 
-    private val textures = HashMap<String, Bitmap>()
+    // Sliders create many short-lived looks: keep only the textures used last.
+    private val textures = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>) = size > 24
+    }
     @Volatile private var shaderBroken = false
 
     /** The look, with live skin retouch underneath it when [retouch] > 0 (API 33+). */

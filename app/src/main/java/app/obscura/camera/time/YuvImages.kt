@@ -31,6 +31,27 @@ object YuvImages {
         return YuvFrame(w, h, y, u, v).also { it.timestampNs = img.timestamp }
     }
 
+    /** A bitmap as a planar frame (BT.601 full range, the inverse of Render.argb). */
+    fun fromBitmap(bmp: Bitmap): YuvFrame {
+        val w = bmp.width and 1.inv(); val h = bmp.height and 1.inv(); val cw = w / 2
+        val y = ByteArray(w * h); val u = ByteArray(cw * (h / 2)); val v = ByteArray(u.size)
+        java.util.stream.IntStream.range(0, h / 2).parallel().forEach { r ->
+            val px = IntArray(w * 2); bmp.getPixels(px, 0, w, 0, r * 2, w, 2)
+            for (c in 0 until cw) {
+                var us = 0f; var vs = 0f
+                for (k in 0 until 4) {
+                    val x = c * 2 + (k and 1); val yy = k shr 1; val p = px[yy * w + x]
+                    val rr = (p shr 16) and 0xFF; val g = (p shr 8) and 0xFF; val b = p and 0xFF
+                    val l = 0.299f * rr + 0.587f * g + 0.114f * b
+                    y[(r * 2 + yy) * w + x] = (l + 0.5f).toInt().coerceIn(0, 255).toByte()
+                    us += (b - l) / 1.772f; vs += (rr - l) / 1.402f
+                }
+                u[r * cw + c] = (128.5f + us / 4).toInt().coerceIn(0, 255).toByte(); v[r * cw + c] = (128.5f + vs / 4).toInt().coerceIn(0, 255).toByte()
+            }
+        }
+        return YuvFrame(w, h, y, u, v)
+    }
+
     /**
      * Upright bitmap of [f] with the look applied, built row by row: one bitmap is the only
      * full-size allocation (48 MB at 12.6 MP, against ~190 MB for array + copies + rotation).

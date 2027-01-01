@@ -3,6 +3,8 @@ package app.obscura.camera.camera
 /** Where a look sits in the picker. */
 enum class LookCategory(val title: String) {
     NATURAL("טבעי"), CAMERA("מצלמות"), NEGATIVE("פילם צבע"), SLIDE("שקופית"), INSTANT("אינסטנט"), CINEMA("קולנוע"), MONO("שחור-לבן"),
+    /** Presets the photographer imported (PresetImport). */
+    USER("שלי"),
 }
 
 /**
@@ -21,33 +23,53 @@ class Look(
     val lutResource: String? = null,
     /** A ready LUT (a look at reduced strength); wins over the resource and the recipe. */
     private val lutOverride: Lut? = null,
+    /** An imported preset: its LUT is read from storage only when first needed. */
+    private val lutLoader: (() -> Lut)? = null,
 ) {
     val isNeutral get() = id == "neutral"
-    val lut: Lut by lazy { lutOverride ?: lutResource?.let(LutFiles::load) ?: LookEngine.bake(spec) }
+    val lut: Lut by lazy { lutOverride ?: lutLoader?.invoke() ?: lutResource?.let(LutFiles::load) ?: LookEngine.bake(spec) }
 
-    /** The look without its strength suffix: what favourites and strength settings are keyed by. */
-    val baseId get() = id.substringBefore('@')
+    /** The look without its tuning suffix: what favourites and settings are keyed by. */
+    val baseId get() = id.substringBefore('@').substringBefore('~').substringBefore('#')
+
+    fun withStrength(strength: Float): Look = tuned(strength)
 
     /**
-     * The same look at [strength] (0..1). The LUT is blended with the identity entry by entry;
-     * trilinear lookup is linear in its entries, so this equals blending the photo before and
-     * after the look, everywhere the LUT is used (viewfinder, render, save). Grain and vignette
-     * scale with it.
+     * The same look as the photographer tuned it: [strength] 0..1, its own [grain] and [vignette]
+     * (null = as the look has them), and [lens] colour gains (linear r, g, b) that bring the
+     * active lens to the main one. The LUT is blended with the identity entry by entry; trilinear
+     * lookup is linear in its entries, so this equals blending the photo before and after the
+     * look. Every change is part of the id, because looks are compared and cached by id.
      */
-    fun withStrength(strength: Float): Look {
-        if (strength >= 0.995f || isNeutral) return this
-        if (strength <= 0.005f) return Looks.NEUTRAL
-        val src = lut; val n = src.size
-        val d = FloatArray(src.data.size)
-        for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) {
-            val i = ((b * n + g) * n + r) * 3
-            val id0 = r / (n - 1f); val id1 = g / (n - 1f); val id2 = b / (n - 1f)
-            d[i] = id0 + (src.data[i] - id0) * strength
-            d[i + 1] = id1 + (src.data[i + 1] - id1) * strength
-            d[i + 2] = id2 + (src.data[i + 2] - id2) * strength
+    fun tuned(strength: Float = 1f, grain: Float? = null, vignette: Float? = null, lens: FloatArray? = null): Look {
+        val st = if (isNeutral || strength >= 0.995f) 1f else if (strength <= 0.005f) 0f else strength
+        val match = lens?.takeIf { g -> g.any { kotlin.math.abs(it - 1f) > 0.012f } }
+        if (st == 1f && grain == null && vignette == null && match == null) return this
+        if (st == 0f && grain == null && vignette == null && match == null) return Looks.NEUTRAL
+        val n: Int; val d: FloatArray
+        if (st == 1f && match == null) { n = lut.size; d = lut.data } else {
+            val src = lut; n = src.size; d = FloatArray(src.data.size); val c = FloatArray(3)
+            val at = FloatArray(3)
+            for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) {
+                val i = ((b * n + g) * n + r) * 3
+                c[0] = r / (n - 1f); c[1] = g / (n - 1f); c[2] = b / (n - 1f)
+                if (match == null) { at[0] = src.data[i]; at[1] = src.data[i + 1]; at[2] = src.data[i + 2] }
+                else {
+                    // Gains in linear light; white stays white, so skies do not take a tint.
+                    for (k in 0..2) { val m = Math.pow(match[k].toDouble(), 1 / 2.2).toFloat(); c[k] = (c[k] * (m + (1f - m) * c[k] * c[k] * c[k])).coerceIn(0f, 1f) }
+                    src.sample(c[0], c[1], c[2], at)
+                }
+                for (k in 0..2) d[i + k] = c[k] + (at[k] - c[k]) * st
+            }
         }
-        return Look("$baseId@${(strength * 100).toInt()}", name, note, category,
-            spec.copy(grain = spec.grain * strength, vignette = spec.vignette * strength), null, Lut(n, d))
+        val g1 = grain ?: (spec.grain * st); val v1 = vignette ?: (spec.vignette * st)
+        val tag = buildString {
+            append(baseId)
+            if (st != 1f) append('@').append((st * 100).toInt())
+            if (grain != null || vignette != null) append("~g").append((g1 * 100).toInt()).append('v').append((v1 * 100).toInt())
+            if (match != null) append('#').append(match.joinToString("_") { (it * 1000).toInt().toString() })
+        }
+        return Look(tag, name, note, category, spec.copy(grain = g1, vignette = v1), null, Lut(n, d))
     }
     val fallbackMatrix: FloatArray by lazy { LookEngine.fitMatrix(lut) }
 
@@ -221,12 +243,29 @@ object Looks {
         LEICA_MONO, GR_HICON, SILVER, MONO_RED, NOIR, SELENIUM,
     )
     val ALL: List<Look> = RECIPES + FilmLooks.ALL
+
+    /** Imported presets, loaded from storage at start and after each import. */
+    @Volatile var user: List<Look> = emptyList()
+
+    private val byId = ALL.associateBy { it.id }
+    /** A look by its base id, built in or imported. */
+    fun find(id: String?): Look? = id?.let { byId[it] ?: user.firstOrNull { u -> u.id == it } }
 }
 
 /** Reads the OBL1 LUT files written by tools/import_film_luts.py from Java resources. */
 object LutFiles {
     fun load(id: String): Lut {
-        val bytes = (LutFiles::class.java.getResourceAsStream("/luts/$id.lut") ?: error("missing LUT $id")).use { it.readBytes() }
+        return parse((LutFiles::class.java.getResourceAsStream("/luts/$id.lut") ?: error("missing LUT $id")).use { it.readBytes() }, id)
+    }
+
+    fun write(l: Lut): ByteArray {
+        val out = ByteArray(5 + l.data.size * 2)
+        "OBL1".forEachIndexed { i, c -> out[i] = c.code.toByte() }; out[4] = l.size.toByte()
+        for (i in l.data.indices) { val v = (l.data[i].coerceIn(0f, 1f) * 65535f + 0.5f).toInt(); out[5 + 2 * i] = (v shr 8).toByte(); out[6 + 2 * i] = v.toByte() }
+        return out
+    }
+
+    fun parse(bytes: ByteArray, id: String): Lut {
         require(bytes.size > 5 && String(bytes, 0, 4, Charsets.US_ASCII) == "OBL1") { "bad LUT $id" }
         val n = bytes[4].toInt() and 0xFF
         val data = FloatArray(n * n * n * 3)

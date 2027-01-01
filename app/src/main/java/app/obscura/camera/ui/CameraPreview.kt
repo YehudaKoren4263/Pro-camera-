@@ -41,6 +41,7 @@ fun CameraPreview(
     var view by remember { mutableStateOf<TextureView?>(null) }
     val texture by rememberUpdatedState(onTexture)
     val gone by rememberUpdatedState(onTextureGone)
+    val shown by rememberUpdatedState(look to retouch)
 
     AndroidView(
         modifier = modifier,
@@ -48,12 +49,8 @@ fun CameraPreview(
             TextureView(ctx).apply {
                 // The shader's vignette needs the real size: re-apply when the layout changes.
                 addOnLayoutChangeListener { v, l, t, r, btm, ol, ot, or, ob ->
-                    if (Build.VERSION.SDK_INT >= 31 && (r - l != or - ol || btm - t != ob - ot)) {
-                        val id = v.tag as? String ?: return@addOnLayoutChangeListener
-                        app.obscura.camera.camera.Looks.ALL.firstOrNull { it.id == id }?.let { lk ->
-                            (v as TextureView).setRenderEffect(LookShader.effect(lk, r - l, btm - t))
-                        }
-                    }
+                    if (Build.VERSION.SDK_INT >= 31 && (r - l != or - ol || btm - t != ob - ot))
+                        (v as TextureView).setRenderEffect(LookShader.effect(shown.first, r - l, btm - t, shown.second))
                 }
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = texture(st)
@@ -68,7 +65,6 @@ fun CameraPreview(
             val key = look.id + "|" + retouch
             if (Build.VERSION.SDK_INT >= 31 && tv.getTag(R_KEY) != key) {
                 tv.setTag(R_KEY, key)
-                tv.tag = look.id
                 tv.setRenderEffect(LookShader.effect(look, tv.width, tv.height, retouch))
             }
         },

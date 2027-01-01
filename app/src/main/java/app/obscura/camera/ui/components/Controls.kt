@@ -93,40 +93,20 @@ fun Ltr(content: @Composable () -> Unit) =
 
 // ---- Top bar ---------------------------------------------------------------------------------
 
+/** Three things only: settings, what will be saved, and the professional sheet. */
 @Composable
 fun TopBar(s: CameraUiState, a: CameraActions, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().padding(horizontal = Ob.gutter)) {
-        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Ltr { Txt("OBSCURA", Ob.Wordmark) }
-            Spacer(Modifier.weight(1f))
-            GearButton(a::openSettings)
-            Spacer(Modifier.width(10.dp))
-            Txt("מקצועי", Ob.LabelHe.copy(color = if (s.proOpen) Ob.Ink else Ob.Brass, fontSize = 12.sp),
-                Modifier.background(if (s.proOpen) Ob.Brass else Color.Transparent, RoundedCornerShape(50))
-                    .border(0.8.dp, Ob.Brass, RoundedCornerShape(50)).press { if (s.proOpen) a.closePro() else a.openPro() }
-                    .padding(horizontal = 14.dp, vertical = 6.dp))
-        }
-        Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-            val ownRaw = s.rawActive && !s.mode.time && (s.mode != app.obscura.camera.ui.Mode.PHOTO || s.engine == app.obscura.camera.camera.PhotoEngine.OBSCURA)
-            val format = when {
-                s.mode.time -> "JPEG"
-                !s.rawActive -> if (s.rawRefused) "RAW נדחה" else "JPEG"
-                s.format == OutputFormat.RAW_JPEG -> "DNG + JPEG"
-                else -> "JPEG"
-            }
-            Toggle(format, s.rawActive && !s.mode.time && s.format == OutputFormat.RAW_JPEG, onClick = a::toggleFormat)
-            Txt("  ·  ", Ob.Mono.copy(color = Ob.Smoke))
-            if (ownRaw) {
-                val mp = if (s.hiRes) s.rawMp * 4 else s.rawMp
-                Toggle(ltr(String.format(java.util.Locale.US, "%.0f MP", mp)), s.hiRes, onClick = a::toggleHiRes)
-            } else {
-                Txt(ltr(String.format(java.util.Locale.US, "%.1f MP", s.jpegMp)), Ob.Mono.copy(color = Ob.Ivory.copy(alpha = 0.8f)))
-            }
-            Spacer(Modifier.weight(1f))
-            if (s.diag && s.mode.lab) Txt("● הקלטת אבחון", Ob.LabelHe.copy(color = Ob.Signal, fontSize = 11.sp))
-            else if (s.mode.lab) Txt("מעבדה", Ob.LabelHe.copy(color = Ob.Brass, fontSize = 11.sp))
-            else if (s.coachOn) Txt("הצעות פעילות", Ob.LabelHe.copy(color = Ob.Smoke, fontSize = 11.sp))
-        }
+    Row(modifier.fillMaxWidth().height(48.dp).padding(horizontal = Ob.gutter), verticalAlignment = Alignment.CenterVertically) {
+        GearButton(a::openSettings)
+        Spacer(Modifier.weight(1f))
+        val ownRaw = s.rawActive && s.mode == Mode.PHOTO && s.engine == app.obscura.camera.camera.PhotoEngine.OBSCURA
+        val mp = if (ownRaw) (if (s.hiRes) s.rawMp * 4 else s.rawMp) else s.jpegMp
+        val dng = s.rawActive && !s.mode.time && s.format == OutputFormat.RAW_JPEG
+        Txt(ltr(String.format(java.util.Locale.US, "%.0f MP", mp) + if (dng) " · DNG" else ""), Ob.Body.copy(color = Ob.Ivory.copy(alpha = 0.72f), fontSize = 12.5.sp))
+        if (s.diag && s.mode.lab) { Spacer(Modifier.width(10.dp)); Txt("● הקלטת אבחון", Ob.LabelHe.copy(color = Ob.Signal)) }
+        Spacer(Modifier.weight(1f))
+        Txt("מקצועי", Ob.LabelHe.copy(color = if (s.proOpen || s.settings != app.obscura.camera.camera.ManualSettings()) Ob.Brass else Ob.Ivory, fontSize = 13.sp),
+            Modifier.press { if (s.proOpen) a.closePro() else a.openPro() }.padding(vertical = 10.dp, horizontal = 4.dp))
     }
 }
 
@@ -159,60 +139,6 @@ fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
     }
 }
 
-@Composable
-private fun AccessBadge(s: CameraUiState, modifier: Modifier) {
-    val r = s.report
-    val level = r?.accessLevel ?: "—"
-    val unlocked = level != "L0" && level != "—"
-    Row(
-        modifier
-            .border(0.8.dp, if (unlocked) Ob.BrassDim else Ob.Hairline, RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(5.dp).background(if (unlocked) Ob.Brass else Ob.Smoke, CircleShape))
-        Spacer(Modifier.width(7.dp))
-        Txt("חיישן ${ltr(level)}", Ob.LabelHe.copy(color = if (unlocked) Ob.Brass else Ob.Ash))
-        if (r != null) {
-            Txt("  ·  ${r.cameras.size} מצלמות", Ob.LabelHe.copy(color = Ob.Ash))
-            if (r.hiddenCount > 0) Txt("  ·  ${r.hiddenCount} נסתרות", Ob.LabelHe.copy(color = Ob.Brass))
-        }
-    }
-}
-
-// ---- Exposure readout strip ------------------------------------------------------------------
-
-@Composable
-fun ReadoutStrip(s: CameraUiState, a: CameraActions, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Control.entries.forEach { c -> ReadoutCell(c, s, a, Modifier.weight(1f)) }
-    }
-}
-
-@Composable
-private fun ReadoutCell(c: Control, s: CameraUiState, a: CameraActions, modifier: Modifier) {
-    val r = Dials.readout(c, s)
-    val active = s.activeControl == c
-    val underline by animateFloatAsState(if (active) 1f else 0f, tween(220, easing = FastOutSlowInEasing), label = "ul")
-    val valueColor by animateColorAsState(
-        when { active -> Ob.Ivory; r.auto -> Ob.Ivory.copy(alpha = 0.78f); else -> Ob.Brass }, tween(200), label = "vc",
-    )
-    Column(
-        modifier.press { a.toggleControl(c) }.padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt(c.label, labelStyleFor(c.label).copy(color = if (active) Ob.Ivory else Ob.Ash))
-            Spacer(Modifier.width(3.dp))
-            Txt(if (r.auto) "A" else "M", Ob.Label.copy(fontSize = 8.sp, color = if (r.auto) Ob.Smoke else Ob.Brass))
-        }
-        Spacer(Modifier.height(4.dp))
-        Txt(ltr(r.value), Ob.Value.copy(color = valueColor, textAlign = TextAlign.Center))
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.width(22.dp * underline).height(1.dp).background(Ob.Brass))
-    }
-}
-
 // ---- Context area: dial, looks, time mode, or the information line ---------------------------
 
 @Composable
@@ -228,72 +154,6 @@ fun DialPanel(c: Control, s: CameraUiState, a: CameraActions) {
         }
         // A lens ring does not mirror: values grow to the right in every language.
         Ltr { RulerDial(m.options, m.selected, m.enabled, onSelect = { a.dial(c, it) }) }
-    }
-}
-
-@Composable
-fun InfoLine(s: CameraUiState, modifier: Modifier = Modifier) {
-    val lens = s.activeLens
-    val live = s.live
-    val parts = buildList {
-        lens?.let { add("${it.equivMm}mm") }
-        live.aperture?.let { add("ƒ" + String.format(java.util.Locale.US, "%.1f", it)) }
-        val ap = live.aperture; val sh = live.shutterNs; val iso = live.iso
-        if (ap != null && sh != null && iso != null && sh > 0) {
-            add("EV₁₀₀ " + String.format(java.util.Locale.US, "%.1f", ExposureMath.ev100(ap, sh, iso)))
-        }
-        s.activeInfo?.let { add(it.hardwareLevel) }
-        if (s.look != Looks.NEUTRAL) add(s.look.name)
-    }
-    Ltr {
-        Txt(
-            parts.joinToString("   "), Ob.Mono.copy(color = Ob.Ash, textAlign = TextAlign.Center),
-            modifier.fillMaxWidth().padding(horizontal = Ob.gutter),
-        )
-    }
-}
-
-/** Looks by category: tabs on top, cards below. Opens on the category of the current look. */
-@Composable
-fun LookStrip(s: CameraUiState, a: CameraActions) {
-    // null = favourites
-    var category by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(if (s.favorites.isNotEmpty()) null else s.look.category.name) }
-    val tabs: List<Pair<String?, String>> = (if (s.favorites.isNotEmpty()) listOf<Pair<String?, String>>(null to "★ מועדפים") else emptyList()) +
-        LookCategory.entries.map { it.name to it.title }
-    val looks = if (category == null) Looks.ALL.filter { it.id in s.favorites } else Looks.ALL.filter { it.category.name == category }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(horizontal = Ob.gutter)) {
-            items(tabs) { (key, title) ->
-                val active = key == category
-                Txt(title, Ob.LabelHe.copy(color = if (active) Ob.Brass else Ob.Ash, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                    Modifier.press { category = key })
-            }
-        }
-        LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = Ob.gutter)) {
-            items(looks, key = { it.id }) { look ->
-                LookCard(look, look.id == s.look.baseId, look.id in s.favorites, s.lookThumbs[look.id], onClick = { a.selectLook(look) }, onLong = { a.toggleFavorite(look) })
-            }
-        }
-        if (!s.look.isNeutral) StudioSlider("עוצמה", s.lookStrength, ltr("${(s.lookStrength * 100).toInt()}%")) { a.setLookStrength(it) }
-        else Txt("החזק כרטיס כדי להוסיף למועדפים", Ob.LabelHe.copy(color = Ob.Smoke, fontSize = 10.5.sp), Modifier.padding(horizontal = Ob.gutter))
-    }
-}
-
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable
-private fun LookCard(look: Look, selected: Boolean, favorite: Boolean, thumb: androidx.compose.ui.graphics.ImageBitmap?, onClick: () -> Unit, onLong: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    val border by animateColorAsState(if (selected) Ob.Brass else Color.Transparent, tween(200), label = "lb")
-    Column(Modifier.width(78.dp).combinedClickable(onClick = onClick, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLong() }),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.width(78.dp).height(96.dp).clip(RoundedCornerShape(8.dp)).border(1.5.dp, border, RoundedCornerShape(8.dp)).background(Ob.Coal)) {
-            // Your own scene through the look, live; until the first frame, the colour swatch.
-            if (thumb != null) Image(thumb, contentDescription = look.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Column(Modifier.fillMaxSize()) { look.swatch.forEach { Box(Modifier.fillMaxWidth().weight(1f).background(Color(it))) } }
-            if (favorite) Txt("★", Ob.Label.copy(color = Ob.Brass, fontSize = 11.sp), Modifier.align(Alignment.TopEnd).padding(4.dp))
-        }
-        Spacer(Modifier.height(4.dp))
-        Ltr { Txt(look.name, Ob.Body.copy(fontSize = 10.5.sp, color = if (selected) Ob.Ivory else Ob.Ash, textAlign = TextAlign.Center), maxLines = 2) }
     }
 }
 
@@ -458,36 +318,36 @@ fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 // ---- Mode strip ------------------------------------------------------------------------------
 
+/** The modes used every day; the rest wait behind "עוד". */
+val PRIMARY_MODES = listOf(Mode.PHOTO, Mode.PORTRAIT, Mode.NIGHT, Mode.LONG)
+
 @Composable
 fun ModeStrip(s: CameraUiState, a: CameraActions, modifier: Modifier = Modifier) {
     val haptic = LocalHapticFeedback.current
-    val list = androidx.compose.foundation.lazy.rememberLazyListState()
-    // Keep the chosen mode in view, with its neighbour visible for context.
-    androidx.compose.runtime.LaunchedEffect(s.mode) { list.animateScrollToItem((Mode.entries.indexOf(s.mode) - 1).coerceAtLeast(0)) }
-    LazyRow(
-        modifier.fillMaxWidth().height(34.dp)
-            // Soft fade at both edges: the strip scrolls, it is not cut.
-            .graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(0f to Color.Transparent, 0.08f to Color.Black, 0.92f to Color.Black, 1f to Color.Transparent),
-                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
-            },
-        state = list,
-        horizontalArrangement = Arrangement.spacedBy(17.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-        contentPadding = PaddingValues(horizontal = Ob.gutter),
-    ) {
-        items(Mode.entries) { m ->
-            val active = m == s.mode
-            val color by animateColorAsState(if (active) Ob.Brass else Ob.Ash, tween(180), label = "mode")
-            Row(Modifier.press { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); a.selectMode(m) }.padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                // Lab modes (they measure the scene and compute): a small brass mark.
-                if (m.lab) { Box(Modifier.size(4.dp).background(Ob.Brass.copy(alpha = if (active) 1f else 0.6f), CircleShape)); Spacer(Modifier.width(5.dp)) }
-                Txt(m.title, Ob.LabelHe.copy(fontSize = 12.5.sp, color = color, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium))
-            }
+    val extra = s.mode !in PRIMARY_MODES
+    var more by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val open = more || extra
+    Column(modifier.fillMaxWidth()) {
+        androidx.compose.animation.AnimatedVisibility(open) {
+            ModeRow(Mode.entries.filter { it !in PRIMARY_MODES }, s.mode) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); a.selectMode(it) }
         }
+        ModeRow(PRIMARY_MODES, s.mode, trailing = {
+            val c by animateColorAsState(if (open) Ob.Ivory else Ob.Ash, tween(180), label = "more")
+            Txt("עוד", Ob.LabelHe.copy(fontSize = 13.5.sp, color = c), Modifier.press { more = !open; if (extra) { more = false; a.selectMode(Mode.PHOTO) } }.padding(vertical = 9.dp, horizontal = 4.dp))
+        }) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); more = false; a.selectMode(it) }
+    }
+}
+
+@Composable
+private fun ModeRow(modes: List<Mode>, current: Mode, trailing: @Composable () -> Unit = {}, onSelect: (Mode) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        modes.forEach { m ->
+            val active = m == current
+            val color by animateColorAsState(if (active) Ob.Brass else Ob.Ash, tween(180), label = "mode")
+            Txt(m.title, Ob.LabelHe.copy(fontSize = 13.5.sp, color = color, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+                Modifier.press { onSelect(m) }.padding(vertical = 9.dp, horizontal = 4.dp))
+        }
+        trailing()
     }
 }
 
@@ -525,32 +385,51 @@ fun LensSelector(lenses: List<Lens>, activeKey: String?, onSelect: (String) -> U
 
 @Composable
 fun BottomBar(s: CameraUiState, a: CameraActions, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 28.dp).height(96.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Thumb(s, a)
+    Row(modifier.fillMaxWidth().padding(horizontal = 30.dp).height(112.dp), verticalAlignment = Alignment.CenterVertically) {
+        Labelled("גלריה", a::openLastShot) { Thumb(s) }
         Spacer(Modifier.weight(1f))
-        ShutterButton(s.capturing, s.progress, s.mode.time, onShutter = a::shutter, stoppable = s.elapsedMs != null)
+        ShutterButton(s.capturing, s.progress, s.mode.time, onShutter = a::shutter, size = 82.dp, stoppable = s.elapsedMs != null)
         Spacer(Modifier.weight(1f))
-        LookButton(s, a)
+        Labelled("מצלמות", a::toggleLooks) { LookButton(s) }
     }
 }
 
 @Composable
-private fun Thumb(s: CameraUiState, a: CameraActions) {
+private fun Labelled(label: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.width(58.dp).press(onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        content()
+        Spacer(Modifier.height(7.dp))
+        Txt(label, Ob.LabelHe.copy(fontSize = 11.5.sp))
+    }
+}
+
+@Composable
+private fun Thumb(s: CameraUiState) {
     Box(
-        Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Ob.Coal)
-            .border(0.8.dp, Ob.HairlineStrong, RoundedCornerShape(8.dp)).press(a::openLastShot),
+        Modifier.size(50.dp).clip(RoundedCornerShape(12.dp)).background(Ob.Coal).border(0.8.dp, Ob.HairlineStrong, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = s.lastShot
-        if (bmp != null) Image(bmp, contentDescription = "התמונה האחרונה", contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp))
+        if (bmp != null) Image(bmp, contentDescription = "התמונה האחרונה", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         if (s.lastShotHasRaw) {
             Txt("RAW", Ob.Label.copy(fontSize = 7.sp, color = Ob.Ink, letterSpacing = 0.8.sp),
                 Modifier.align(Alignment.BottomStart).padding(3.dp).background(Ob.Brass, RoundedCornerShape(2.dp)).padding(horizontal = 3.dp, vertical = 1.dp))
         }
     }
+}
+
+/** The scene in front of you through the chosen look: the way to the camera shelf. */
+@Composable
+private fun LookButton(s: CameraUiState) {
+    Box(Modifier.size(50.dp).border(1.6.dp, Ob.Brass, CircleShape).padding(3.5.dp).clip(CircleShape).background(Ob.Coal)) { LookImage(s.look, s, Modifier.fillMaxSize()) }
+}
+
+/** A look's live thumbnail, or its colours until the first frame arrives. */
+@Composable
+fun LookImage(look: Look, s: CameraUiState, modifier: Modifier) {
+    val t = s.lookThumbs[look.baseId]
+    if (t != null) Image(t, contentDescription = look.name, contentScale = ContentScale.Crop, modifier = modifier)
+    else Column(modifier) { remember(look.id) { look.swatch }.forEach { Box(Modifier.fillMaxWidth().weight(1f).background(Color(it))) } }
 }
 
 /**
@@ -593,22 +472,6 @@ fun ShutterButton(capturing: Boolean, progress: Float?, timeMode: Boolean, onShu
                 timeMode -> Box(Modifier.size(22.dp).border(1.6.dp, Ob.Brass, CircleShape))
             }
         }
-    }
-}
-
-@Composable
-private fun LookButton(s: CameraUiState, a: CameraActions) {
-    val active = s.looksOpen || s.look != Looks.NEUTRAL
-    Column(Modifier.width(52.dp).press(a::toggleLooks), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(34.dp).border(0.8.dp, if (active) Ob.Brass else Ob.HairlineStrong, CircleShape).padding(5.dp)
-                .clip(CircleShape),
-        ) {
-            Row(Modifier.size(24.dp)) { s.look.swatch.forEach { Box(Modifier.weight(1f).height(24.dp).background(Color(it))) } }
-        }
-        Spacer(Modifier.height(5.dp))
-        Txt(if (s.look.isNeutral) "מראה" else s.look.name.substringBefore(' '),
-            labelStyleFor(if (s.look.isNeutral) "מראה" else "x").copy(fontSize = 9.5.sp, color = if (active) Ob.Brass else Ob.Ash))
     }
 }
 

@@ -57,6 +57,8 @@ class CameraController(private val context: Context, private val listener: Liste
         fun onBokehUnavailable() {}
         /** The maker's HDR (AUTOMATIC extension) could not open: fall back to the normal camera. */
         fun onHdrUnavailable() {}
+        /** Processing dial: the saved photo with both of its sources. Called on the save thread. */
+        fun onDialShot(photo: Uri, jpeg: ByteArray, raw: RawFrame, meta: RawMeta, orientation: Int, zoom: Float, look: Look, retouch: Float) {}
     }
 
     data class SessionInfo(
@@ -96,6 +98,8 @@ class CameraController(private val context: Context, private val listener: Liste
     private var natural = false
     /** Keep a DNG next to the photo, and skin retouch for the maker's JPEG (selfie). */
     @Volatile var keepDng = false
+    /** Keep the RAW beside the maker's JPEG for the processing dial. */
+    @Volatile var dialShot = false
     @Volatile var jpegRetouch = 0f
     private var tapRegion: MeteringRectangle? = null
     private var lastAutoIso: Int? = null
@@ -866,7 +870,7 @@ class CameraController(private val context: Context, private val listener: Liste
 
     // ---- Capture ---------------------------------------------------------------------------
 
-    private class PendingShot(val rawExpected: Boolean, val orientation: Int, val look: Look, val retouch: Float = 0f) {
+    private class PendingShot(val rawExpected: Boolean, val orientation: Int, val look: Look, val retouch: Float = 0f, val dng: Boolean = true, val dial: Boolean = false, val zoom: Float = 1f) {
         var jpeg: ByteArray? = null
         var raw: Image? = null
         var result: TotalCaptureResult? = null
@@ -879,7 +883,7 @@ class CameraController(private val context: Context, private val listener: Liste
         val jr = jpegReader ?: return@post
         if (pending != null) return@post
         val orientation = jpegOrientation()
-        val shot = PendingShot(rawReader != null && keepDng, orientation, look, jpegRetouch)
+        val shot = PendingShot(rawReader != null && (keepDng || dialShot), orientation, look, jpegRetouch, keepDng, rawReader != null && dialShot, zoomRatio)
         pending = shot
         runCatching {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
@@ -889,6 +893,8 @@ class CameraController(private val context: Context, private val listener: Liste
             apply(b)
             b.set(CaptureRequest.JPEG_ORIENTATION, orientation)
             b.set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+            if (shot.dial && characteristics?.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES)?.contains(CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON) == true)
+                b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                     listener.onShutter()
@@ -957,12 +963,16 @@ class CameraController(private val context: Context, private val listener: Liste
             val name = "OBS_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US).format(java.util.Date())
             val jpegUri = runCatching { MediaSaver.saveJpeg(context, jpeg, shot.look, name, shot.retouch) }
                 .onFailure { Log.e(TAG, "jpeg save", it) }.getOrNull()
+            val frame = if (shot.dial && raw != null) runCatching { copyRaw(raw) }.onFailure { Log.w(TAG, "dial raw", it) }.getOrNull() else null
             val dngUri = raw?.let { img ->
+                if (!shot.dng) { img.close(); return@let null }
                 try { MediaSaver.saveDng(context, ch, result, img, shot.orientation, name) }
                 catch (e: Exception) { Log.e(TAG, "dng save", e); null }
                 finally { img.close() }
             }
             listener.onShotSaved(jpegUri, dngUri, thumbnail(jpeg, shot.orientation))
+            if (frame != null && jpegUri != null)
+                listener.onDialShot(jpegUri, jpeg, frame, rawMeta(ch, result, frame.w, frame.h), shot.orientation, shot.zoom, shot.look, shot.retouch)
         }
     }
 

@@ -9,10 +9,14 @@ package app.obscura.camera
  * classic confused-deputy hole. The type must be an image.
  */
 object IncomingImage {
-    fun acceptable(scheme: String?, authority: String?, mimeType: String?, ownPackage: String): Boolean {
+    fun acceptable(scheme: String?, authority: String?, mimeType: String?, ownPackage: String): Boolean =
+        foreign(scheme, authority, ownPackage) && mimeType != null && mimeType.lowercase().startsWith("image/")
+
+    /** A content URI that belongs to another app. */
+    fun foreign(scheme: String?, authority: String?, ownPackage: String): Boolean {
         if (!scheme.equals("content", ignoreCase = true)) return false
-        val a = authority?.lowercase() ?: return false
-        if (a.isBlank() || a == ownPackage.lowercase() || a.startsWith(ownPackage.lowercase() + ".")) return false
-        return mimeType != null && mimeType.lowercase().startsWith("image/")
+        // "user@authority" forms are resolved by the system: judge the authority itself.
+        val a = authority?.substringAfterLast('@')?.lowercase() ?: return false
+        return !(a.isBlank() || a == ownPackage.lowercase() || a.startsWith(ownPackage.lowercase() + "."))
     }
 }

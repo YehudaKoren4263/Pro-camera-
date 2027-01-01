@@ -30,6 +30,18 @@ object MediaSaver {
         return uri
     }
 
+    /**
+     * Replaces the picture of an existing photo of ours (the processing dial was turned). [source]
+     * is the camera's JPEG: its EXIF goes on the new file, whose pixels are already upright.
+     */
+    fun replace(context: Context, uri: Uri, bitmap: Bitmap, source: ByteArray, look: Look, quality: Int): Boolean = runCatching {
+        // Encode first: the photo is touched only once its replacement is complete.
+        val bytes = ByteArrayOutputStream().use { bos -> check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), bos)); bos.toByteArray() }
+        (context.contentResolver.openOutputStream(uri, "wt") ?: return false).use { it.write(bytes) }
+        copyExif(context, source, uri, look, upright = true)
+        true
+    }.getOrDefault(false)
+
     /** Writes sensor data untouched. No look, no processing. */
     fun saveDng(
         context: Context, characteristics: CameraCharacteristics, result: TotalCaptureResult,
@@ -125,12 +137,13 @@ object MediaSaver {
         ExifInterface.TAG_GPS_LONGITUDE_REF,
     )
 
-    private fun copyExif(context: Context, original: ByteArray, target: Uri, look: Look) {
+    private fun copyExif(context: Context, original: ByteArray, target: Uri, look: Look, upright: Boolean = false) {
         runCatching {
             val src = ExifInterface(ByteArrayInputStream(original))
             context.contentResolver.openFileDescriptor(target, "rw")?.use { pfd ->
                 val dst = ExifInterface(pfd.fileDescriptor)
                 EXIF_TAGS.forEach { tag -> src.getAttribute(tag)?.let { dst.setAttribute(tag, it) } }
+                if (upright) dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 dst.setAttribute(ExifInterface.TAG_SOFTWARE, "Obscura · ${look.name}")
                 dst.saveAttributes()
             }

@@ -75,10 +75,23 @@ data class CameraUiState(
     val localTone: Float = 0.5f,
     /** The photographer's brightness preference for photos, in stops (-1..+0.5). */
     val brightness: Float = 0f,
+    /** The camera shelf is open; [cameraOpen] is the camera being looked at (null = the shelf). */
     val looksOpen: Boolean = false,
-    val grid: Boolean = true,
+    val cameraOpen: String? = null,
+    /** Imported presets, and whether an import is running. */
+    val userLooks: List<Look> = emptyList(),
+    val importing: Boolean = false,
+    /** Meter the light through the look, and the correction it makes now (stops). */
+    val meterLook: Boolean = true,
+    val lookEv: Float = 0f,
+    /** Keep colours the same when the lens changes. */
+    val matchLenses: Boolean = true,
+    /** Where the processing dial starts on a new photo: 0 the maker's picture, 1 the natural one. */
+    val dialDefault: Float = 0.4f,
+    // A clean viewfinder by default; the instruments are one switch away in settings.
+    val grid: Boolean = false,
     val level: Boolean = true,
-    val histogramOn: Boolean = true,
+    val histogramOn: Boolean = false,
     val natural: Boolean = false,
     val engine: app.obscura.camera.camera.PhotoEngine = app.obscura.camera.camera.PhotoEngine.XIAOMI,
     /** The maker's HDR session is open. */
@@ -193,6 +206,19 @@ interface CameraActions {
     fun setMacroPlanes(n: Int) {}
     fun setLookStrength(s: Float) {}
     fun toggleFavorite(look: Look) {}
+    /** Opens a camera on the shelf; null goes back to the shelf. */
+    fun openCamera(id: String?) {}
+    /** Next or previous look of the current camera (a swipe on the viewfinder). */
+    fun stepLook(by: Int) {}
+    fun setLookTexture(grain: Float, vignette: Float) {}
+    fun resetLook() {}
+    fun importPresets() {}
+    fun deletePreset(look: Look) {}
+    fun setMeterLook(on: Boolean) {}
+    fun setMatchLenses(on: Boolean) {}
+    fun setDialDefault(v: Float) {}
+    fun galleryDial(v: Float) {}
+    fun galleryDialSave() {}
     fun setLocalTone(v: Float) {}
     fun setBrightness(ev: Float) {}
     fun setEngine(e: app.obscura.camera.camera.PhotoEngine) {}
@@ -250,6 +276,10 @@ data class Gallery(
     val image: ImageBitmap? = null,
     val info: String? = null,
     val loading: Boolean = true,
+    /** The processing dial of this photo: null when it has only one rendering. */
+    val dial: Float? = null,
+    val dialChanged: Boolean = false,
+    val saving: Boolean = false,
 )
 
 /** The light studio: a preview of the last photo with light added, and the light's settings. */

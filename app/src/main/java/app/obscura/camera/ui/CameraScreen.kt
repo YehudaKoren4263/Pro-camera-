@@ -30,7 +30,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import app.obscura.camera.ui.components.BottomBar
+import app.obscura.camera.ui.components.CamerasPanel
+import app.obscura.camera.ui.components.LookChip
 import app.obscura.camera.ui.components.BusyChip
 import app.obscura.camera.ui.components.Ltr
 import app.obscura.camera.ui.components.ModeStrip
@@ -48,17 +53,13 @@ import app.obscura.camera.ui.components.CoachToast
 import app.obscura.camera.ui.components.CoachTarget
 import app.obscura.camera.ui.components.FlipButton
 import app.obscura.camera.ui.components.formatZoom
-import androidx.compose.foundation.gestures.detectTransformGestures
 import app.obscura.camera.ui.components.DialPanel
 import app.obscura.camera.ui.components.FocusReticle
 import app.obscura.camera.ui.components.GridOverlay
 import app.obscura.camera.ui.components.HistogramPlate
-import app.obscura.camera.ui.components.InfoLine
 import app.obscura.camera.ui.components.LensSelector
 import app.obscura.camera.ui.components.LevelOverlay
-import app.obscura.camera.ui.components.LookStrip
 import app.obscura.camera.ui.components.MessageBar
-import app.obscura.camera.ui.components.ReadoutStrip
 import app.obscura.camera.ui.components.SensorPanel
 import app.obscura.camera.ui.components.ShutterFlash
 import app.obscura.camera.ui.components.TopBar
@@ -68,13 +69,11 @@ fun CameraScreen(s: CameraUiState, a: CameraActions, preview: @Composable (Modif
     Box(Modifier.fillMaxSize().background(Ob.Ink)) {
         Column(Modifier.fillMaxSize()) {
             TopBar(s, a, Modifier.statusBarsPadding())
-            Spacer(Modifier.height(6.dp))
             Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Viewfinder(s, a, preview, Modifier.weight(1f, fill = false).aspectRatio(3f / 4f, matchHeightConstraintsFirst = true))
                 ContextPanel(s, a)
             }
             ModeStrip(s, a)
-            ReadoutStrip(s, a)
             BottomBar(s, a, Modifier.navigationBarsPadding())
         }
 
@@ -86,6 +85,9 @@ fun CameraScreen(s: CameraUiState, a: CameraActions, preview: @Composable (Modif
             SensorPanel(s.report, s.hardware, s.activeLens?.cameraId, a)
         }
 
+        AnimatedVisibility(visible = s.looksOpen, enter = fadeIn(tween(200)) + slideInVertically(tween(300)) { it / 10 }, exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 10 }) {
+            CamerasPanel(s, a)
+        }
         AnimatedVisibility(visible = s.gallery != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
             s.gallery?.let { GalleryPanel(it, a) }
         }
@@ -136,8 +138,9 @@ private fun Viewfinder(s: CameraUiState, a: CameraActions, preview: @Composable 
 
         Box(
             Modifier.fillMaxSize()
-                // Pinch to zoom across the real lenses; single taps stay focus taps.
-                .pointerInput(Unit) { detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) a.pinchZoom(zoom) } }
+                // One finger sideways changes the look, two fingers zoom across the real lenses;
+                // single taps stay focus taps.
+                .pointerInput(Unit) { swipeOrPinch(onSwipe = { a.stepLook(it) }, onPinch = { a.pinchZoom(it) }) }
                 .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { p -> a.tapFocus(p.x / size.width, p.y / size.height) },
@@ -152,15 +155,16 @@ private fun Viewfinder(s: CameraUiState, a: CameraActions, preview: @Composable 
         if (s.histogramOn) {
             HistogramPlate(s.histogram, Modifier.align(Alignment.TopEnd).padding(10.dp))
         }
-        ModeTag(s, Modifier.align(Alignment.TopStart).padding(10.dp))
+        if (s.settings.manualExposure || s.settings.focusDiopters != null || s.focusPoint != null) ModeTag(s, Modifier.align(Alignment.TopStart).padding(10.dp))
         // Composition coach: a quiet tip and, when it has one, where to put the subject.
         if (!s.capturing) CoachTarget(s.coachTip)
-        CoachToast(s.coachTip.takeIf { s.busyText == null }, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp, start = 24.dp, end = 24.dp))
+        CoachToast(s.coachTip.takeIf { s.busyText == null }, Modifier.align(Alignment.BottomCenter).padding(bottom = 128.dp, start = 24.dp, end = 24.dp))
         s.busyText?.let { BusyChip(it, s.progress, s.duration, Modifier.align(Alignment.TopCenter).padding(top = 58.dp), s.elapsedMs) }
 
         val activeRatio = s.activeLens?.let { l -> lensRatios(s).getOrNull(s.lenses.indexOf(l)) }
-        if (s.frontLens != null && !s.capturing) FlipButton(s.selfie, a::toggleSelfie, Modifier.align(Alignment.BottomEnd).padding(10.dp))
-        if (!s.selfie) LensSelector(s.lenses, s.activeLensKey, a::selectLens, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+        if (s.frontLens != null && !s.capturing) FlipButton(s.selfie, a::toggleSelfie, Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 14.dp))
+        if (!s.capturing) LookChip(s, a, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        if (!s.selfie) LensSelector(s.lenses, s.activeLensKey, a::selectLens, Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp),
             activeLabel = if (activeRatio != null && kotlin.math.abs(s.zoom - activeRatio) > 0.05f) formatZoom(s.zoom) else null)
         ShutterFlash(s.shutterTick)
     }
@@ -171,7 +175,6 @@ private fun Viewfinder(s: CameraUiState, a: CameraActions, preview: @Composable 
 private fun ContextPanel(s: CameraUiState, a: CameraActions) {
     val kind = when {
         s.activeControl != null -> "dial"
-        s.looksOpen -> "looks"
         s.mode.time -> "time"
         s.selfie -> "selfie"
         else -> "info"
@@ -183,17 +186,17 @@ private fun ContextPanel(s: CameraUiState, a: CameraActions) {
                 (fadeOut(tween(140)) + slideOutVertically(tween(200)) { it / 4 })
         },
         // The panel takes the height its controls need (never clipped); the viewfinder yields.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 104.dp).animateContentSize(tween(220)),
+        modifier = Modifier.fillMaxWidth().animateContentSize(tween(220)),
         contentAlignment = Alignment.Center,
         label = "panel",
     ) { (k, control, _) ->
-        Box(Modifier.fillMaxWidth().heightIn(min = 104.dp).padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+        // Plain photo: nothing here at all. The picture is the interface.
+        if (k == "info") Spacer(Modifier.fillMaxWidth().height(8.dp))
+        else Box(Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
             when (k) {
                 "dial" -> DialPanel(control!!, s, a)
-                "looks" -> LookStrip(s, a)
                 "time" -> TimePanel(s, a)
-                "selfie" -> SelfiePanel(s, a)
-                else -> InfoLine(s)
+                else -> SelfiePanel(s, a)
             }
         }
     }
@@ -218,6 +221,30 @@ private fun ModeTag(s: CameraUiState, modifier: Modifier) {
             "$mode   $focus",
             Ob.Label.copy(color = if (mode == "P") Ob.Ivory else Ob.Brass),
         )
+    }
+}
+
+/**
+ * Horizontal swipe or pinch, decided by the first clear movement: a swipe counts once, when the
+ * finger has gone a fifth of the width mostly sideways; a second finger makes it a pinch.
+ */
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.swipeOrPinch(onSwipe: (Int) -> Unit, onPinch: (Float) -> Unit) = awaitEachGesture {
+    awaitFirstDown(requireUnconsumed = false)
+    var dx = 0f; var dy = 0f; var pinch = false; var done = false
+    while (true) {
+        val e = awaitPointerEvent()
+        val down = e.changes.count { it.pressed }
+        if (down == 0) break
+        if (down >= 2) {
+            pinch = true
+            val z = e.calculateZoom()
+            if (z != 1f) { onPinch(z); e.changes.forEach { it.consume() } }
+        } else if (!pinch && !done) {
+            val c = e.changes.first { it.pressed }; val d = c.position - c.previousPosition
+            dx += d.x; dy += d.y
+            if (kotlin.math.abs(dx) > viewConfiguration.touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f) c.consume()
+            if (kotlin.math.abs(dx) > size.width * 0.18f && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.8f) { done = true; onSwipe(if (dx < 0) 1 else -1) }
+        }
     }
 }
 
