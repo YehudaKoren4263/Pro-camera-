@@ -47,7 +47,7 @@ object Cameras {
     /** "Leica M Classic" inside the Leica camera is just "Classic". */
     fun shortName(body: CameraBody, look: Look): String {
         val first = body.name.substringBefore(' ')
-        val rest = look.name.removePrefix(body.name).removePrefix(first).removePrefix(if (first == "Fujifilm") "Fuji" else "").trim()
+        val rest = look.name.removePrefix("${body.name} ").removePrefix("$first ").removePrefix(if (first == "Fujifilm") "Fuji " else "").trim()
         return rest.ifEmpty { look.name }
     }
 }

@@ -67,7 +67,8 @@ class LookEngineTest {
         println("looks: ${looks.size} looks in ${LookCategory.entries.size} categories; closest pair $minName = %.1f".format(minPair))
         assertTrue("$minName are too alike (%.1f)".format(minPair), minPair >= 3.0)
         assertTrue("at least 20 looks", looks.size >= 20)
-        LookCategory.entries.forEach { c -> assertTrue("category ${c.name} is empty", looks.any { it.category == c }) }
+        // USER holds imported presets only: the built-in looks must leave it empty.
+        LookCategory.entries.forEach { c -> assertTrue("category ${c.name}", looks.any { it.category == c } == (c != LookCategory.USER)) }
     }
 
     @Test fun grainAndVignetteAreDeterministicAndSpatial() {
