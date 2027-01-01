@@ -27,6 +27,7 @@ import app.obscura.camera.time.TimeSession
 import app.obscura.camera.time.YuvFrame
 import app.obscura.camera.camera.RawDevelop
 import app.obscura.camera.camera.Looks
+import app.obscura.camera.camera.PhotoEngine
 import app.obscura.camera.time.FrameOps
 import app.obscura.camera.coach.CompositionCoach
 import app.obscura.camera.time.YuvImages
@@ -124,11 +125,50 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         if (s.mode == Mode.PORTRAIT && s.portraitLive) {
             // The maker's portrait engine runs on the logical cameras (back "0", front).
             val id = if (s.selfie) lens.cameraId else (s.report?.lenses?.firstOrNull { it.cameraId == "0" }?.cameraId ?: "0")
-            controller.openBokeh(id, lens, t, if (s.selfie) 1f else s.zoom.coerceAtLeast(1f))
+            controller.openExtension(id, lens, t, if (s.selfie) 1f else s.zoom.coerceAtLeast(1f), bokeh = true)
             controller.setBokehStrength(strengthFor(s.aperture))
             return
         }
-        controller.open(lens, t, true, time = s.mode.time)
+        if (wantsHdr(s)) {
+            _state.update { it.copy(live = LiveReadout()) }
+            controller.openExtension(lens.cameraId, lens, t, 1f, bokeh = false)
+            return
+        }
+        // RAW is streamed only when someone will use it: our engine, a DNG, or the other modes.
+        val raw = s.mode != Mode.PHOTO || s.engine == PhotoEngine.OBSCURA || s.format == OutputFormat.RAW_JPEG
+        controller.open(lens, t, raw, time = s.mode.time)
+    }
+
+    /**
+     * The maker's HDR runs only where it can do exactly what is on screen: automatic settings,
+     * native zoom, JPEG only, on the back main camera or the front one.
+     */
+    private var hdrFailed = false
+    private fun wantsHdr(s: CameraUiState): Boolean {
+        val lens = s.activeLens ?: return false
+        val m = s.settings
+        return s.mode == Mode.PHOTO && s.engine == PhotoEngine.XIAOMI_HDR && !hdrFailed && s.format == OutputFormat.JPEG &&
+            lens.physicalId == null && (s.selfie || lens.cameraId == "0") &&
+            abs((if (s.selfie) s.zoom else s.zoom / ratio(lens, s)) - 1f) < 0.02f &&
+            !m.manualExposure && m.evIndex == 0 && m.kelvin == null && m.wb == app.obscura.camera.camera.WhiteBalance.AUTO &&
+            m.focusDiopters == null && !m.torch
+    }
+
+    /** Reopens the camera when zoom or a setting moves us into or out of the maker's HDR. */
+    private fun syncHdr() { val s = _state.value; if (s.engine == PhotoEngine.XIAOMI_HDR && s.mode == Mode.PHOTO && wantsHdr(s) != s.vendorLive) open() }
+
+    override fun setEngine(e: PhotoEngine) {
+        if (_state.value.capturing) return
+        hdrFailed = false
+        _state.update { it.copy(engine = e) }
+        prefs.edit().putString("engine", e.name).apply()
+        open()
+    }
+
+    override fun onHdrUnavailable() {
+        hdrFailed = true
+        notify("HDR של Xiaomi לא זמין במצלמה הזו. מצלם במצלמה הרגילה של Xiaomi")
+        viewModelScope.launch(Dispatchers.Main) { open() }
     }
 
     override fun onCleared() { controller.release() }
@@ -168,7 +208,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         if (s.selfie) {
             // One front lens: zoom is a centred crop.
             val z = zoom.coerceIn(1f, 4f)
-            _state.update { it.copy(zoom = z) }; controller.setZoom(z); return
+            _state.update { it.copy(zoom = z) }; controller.setZoom(z); syncHdr(); return
         }
         if (s.lenses.isEmpty()) return
         val sorted = s.lenses.sortedBy { ratio(it, s) }
@@ -176,7 +216,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         val best = sorted.lastOrNull { ratio(it, s) <= z + 0.02f } ?: sorted.first()
         _state.update { it.copy(zoom = z) }
         controller.setZoom(z / ratio(best, s))
-        if (best.key != s.activeLensKey) switchLens(best.key)
+        if (best.key != s.activeLensKey) switchLens(best.key) else syncHdr()
     }
 
     override fun pinchZoom(factor: Float) = setZoom(_state.value.zoom * factor)
@@ -264,13 +304,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
                 return
             }
         }
-        val reopen = mode.time != s.mode.time
         _state.update { it.copy(mode = mode, activeControl = null, looksOpen = false) }
         clearDouble()
-        if (reopen) open()
+        open()
         notify(
             when (mode) {
-                Mode.PHOTO -> if (_state.value.hiRes) "צילום · 50MP מ-8 פריימי RAW, צבע שלנו" else "צילום · RAW אחד, צבע שלנו"
+                Mode.PHOTO -> when {
+                    _state.value.engine == PhotoEngine.XIAOMI -> "צילום · העיבוד של Xiaomi"
+                    _state.value.engine == PhotoEngine.XIAOMI_HDR -> "צילום · HDR של Xiaomi"
+                    _state.value.hiRes -> "צילום · 50MP מ-8 פריימי RAW, צבע שלנו"
+                    else -> "צילום · RAW אחד, צבע שלנו"
+                }
                 Mode.LONG -> "חשיפה ארוכה · עדיף להישען או להניח על משהו יציב"
                 Mode.PANNING -> "פאנינג · הקש על הנושא ועקוב אחריו בתנועה"
                 Mode.TRAILS -> "עקבות אור · מתאים ללילה, לכבישים ולכוכבים"
@@ -312,11 +356,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         pushSettings()
     }
 
-    private fun pushSettings() = _state.value.let { controller.update(it.settings, it.natural) }
+    private fun pushSettings() { _state.value.let { controller.update(it.settings, it.natural) }; syncHdr() }
 
     override fun toggleFormat() {
         if (_state.value.mode.time) { notify("במצבי זמן התוצאה נשמרת כ-JPEG"); return }
         _state.update { it.copy(format = if (it.format == OutputFormat.RAW_JPEG) OutputFormat.JPEG else OutputFormat.RAW_JPEG) }
+        open()
         notify(if (_state.value.format == OutputFormat.RAW_JPEG) "יישמר גם קובץ DNG" else "JPEG בלבד")
     }
 
@@ -350,7 +395,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
             val st = strengths[last.id] ?: 1f
             val eff = last.withStrength(st)
             controller.look = eff
-            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f), brightness = prefs.getFloat("brightness", 0f)) }
+            _state.update { it.copy(look = eff, lookStrength = st, favorites = favs, localTone = prefs.getFloat("localTone", 0.5f), brightness = prefs.getFloat("brightness", 0f),
+                engine = runCatching { PhotoEngine.valueOf(prefs.getString("engine", "XIAOMI")!!) }.getOrDefault(PhotoEngine.XIAOMI)) }
         }
     }
 
@@ -422,10 +468,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         }
         if (s.activeLens == null) return
         when (s.mode) {
-            Mode.PHOTO -> if (controller.canDevelopRaw) shootRaw(s) else {
-                // No RAW on this lens: the camera's own JPEG, said plainly.
-                _state.update { it.copy(capturing = true) }; controller.capture()
-                if (!s.mode.time) notify("אין RAW בעדשה הזו: צבעי המכשיר")
+            Mode.PHOTO -> when {
+                s.engine == PhotoEngine.OBSCURA && controller.canDevelopRaw -> shootRaw(s)
+                s.vendorLive -> { _state.update { it.copy(capturing = true, busyText = "HDR") }; controller.captureBokeh() }
+                else -> {
+                    _state.update { it.copy(capturing = true) }
+                    controller.keepDng = s.format == OutputFormat.RAW_JPEG
+                    controller.jpegRetouch = if (s.selfie) s.retouch else 0f
+                    controller.capture()
+                    if (s.engine == PhotoEngine.OBSCURA) notify("אין RAW בעדשה הזו: צבעי המכשיר")
+                }
             }
             Mode.DOUBLE -> shootDouble()
             Mode.PORTRAIT -> if (s.bokehLive) { _state.update { it.copy(capturing = true, busyText = "פורטרט") }; controller.captureBokeh() } else shootPortrait(s)
@@ -578,7 +630,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     /** Live bokeh photo from the maker's engine: our retouch and look on top, then saved. */
     override fun onBokehJpeg(jpeg: ByteArray, rotation: Int) {
         val s = _state.value
-        saveComputed("פורטרט", "Obscura portrait · live bokeh · f/${s.aperture}", retouch = s.retouch) {
+        val hdr = s.mode == Mode.PHOTO
+        saveComputed(if (hdr) "צילום" else "פורטרט", if (hdr) "Obscura · Xiaomi HDR" else "Obscura portrait · live bokeh · f/${s.aperture}",
+            retouch = if (!hdr || s.selfie) s.retouch else 0f) {
             val opts = android.graphics.BitmapFactory.Options().apply { inMutable = true }
             var bmp = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: error("decode")
             if (rotation != 0) {
@@ -845,7 +899,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
     override fun closePro() { if (_state.value.comparing) compare(false); _state.update { it.copy(proOpen = false) } }
     override fun proSettings(settings: app.obscura.camera.camera.ManualSettings) { _state.update { it.copy(settings = settings) }; pushSettings() }
     override fun resetPro() {
-        _state.update { it.copy(settings = app.obscura.camera.camera.ManualSettings(), burstFrames = 8, jpegQuality = 96, natural = true, hiRes = true) }
+        _state.update { it.copy(settings = app.obscura.camera.camera.ManualSettings(), burstFrames = 8, jpegQuality = 96, natural = false, hiRes = true, engine = PhotoEngine.XIAOMI) }
+        prefs.edit().putString("engine", "XIAOMI").apply(); hdrFailed = false; open()
         pushSettings(); notify("כל ההגדרות חזרו לברירת המחדל")
     }
     override fun setBurstFrames(n: Int) = _state.update { it.copy(burstFrames = n.coerceIn(1, 12)) }
@@ -1321,7 +1376,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app), CameraActions, 
         _state.update {
             it.copy(
                 rawActive = session.rawActive, rawRefused = session.rawRefused,
-                bokehLive = session.bokeh, bokehStrength = session.bokehStrength,
+                bokehLive = session.bokeh, bokehStrength = session.bokehStrength, vendorLive = session.vendor,
                 jpegMp = session.jpeg.width * session.jpeg.height / 1e6f,
                 rawMp = session.raw?.let { r -> r.width * r.height / 1e6f } ?: 0f,
             )

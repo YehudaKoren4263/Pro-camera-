@@ -55,6 +55,8 @@ class CameraController(private val context: Context, private val listener: Liste
         fun onBokehJpeg(jpeg: ByteArray, rotation: Int) {}
         /** The device has no live bokeh engine for this camera. */
         fun onBokehUnavailable() {}
+        /** The maker's HDR (AUTOMATIC extension) could not open: fall back to the normal camera. */
+        fun onHdrUnavailable() {}
     }
 
     data class SessionInfo(
@@ -64,6 +66,8 @@ class CameraController(private val context: Context, private val listener: Liste
         /** Live bokeh session (the maker's portrait engine), and whether its strength is ours to set. */
         val bokeh: Boolean = false,
         val bokehStrength: Boolean = false,
+        /** Photo session in the maker's AUTOMATIC extension (their HDR / night pipeline). */
+        val vendor: Boolean = false,
     )
 
     /** What a recording delivered. [orientation] is the rotation that makes frames upright. */
@@ -89,7 +93,10 @@ class CameraController(private val context: Context, private val listener: Liste
     private var lens: Lens? = null
 
     private var settings = ManualSettings()
-    private var natural = true
+    private var natural = false
+    /** Keep a DNG next to the photo, and skin retouch for the maker's JPEG (selfie). */
+    @Volatile var keepDng = false
+    @Volatile var jpegRetouch = 0f
     private var tapRegion: MeteringRectangle? = null
     private var lastAutoIso: Int? = null
     private var lastAutoExposure: Long? = null
@@ -221,21 +228,23 @@ class CameraController(private val context: Context, private val listener: Liste
      */
     // Camera permission is granted before any camera is opened (MainActivity).
     @SuppressLint("MissingPermission", "NewApi")
-    fun openBokeh(cameraId: String, lens: Lens, texture: SurfaceTexture, zoom: Float) = handler.post {
+    fun openExtension(cameraId: String, lens: Lens, texture: SurfaceTexture, zoom: Float, bokeh: Boolean) = handler.post {
         closeInternal()
         this.lens = lens; timeSession = false; extZoom = zoom
-        if (android.os.Build.VERSION.SDK_INT < 31) { listener.onBokehUnavailable(); return@post }
+        val unavailable = { if (bokeh) listener.onBokehUnavailable() else listener.onHdrUnavailable() }
+        if (android.os.Build.VERSION.SDK_INT < 31) { unavailable(); return@post }
         try {
             val ch = manager.getCameraCharacteristics(cameraId)
             characteristics = ch
             val ec = manager.getCameraExtensionCharacteristics(cameraId)
-            val ext = android.hardware.camera2.CameraExtensionCharacteristics.EXTENSION_BOKEH
-            if (ext !in ec.supportedExtensions) { listener.onBokehUnavailable(); return@post }
+            val ext = if (bokeh) android.hardware.camera2.CameraExtensionCharacteristics.EXTENSION_BOKEH
+                else android.hardware.camera2.CameraExtensionCharacteristics.EXTENSION_AUTOMATIC
+            if (ext !in ec.supportedExtensions) { unavailable(); return@post }
             val pv = ec.getExtensionSupportedSizes(ext, SurfaceTexture::class.java)
                 .filter { isFourThree(it) && it.width <= 1920 }.maxByOrNull { it.area }
                 ?: ec.getExtensionSupportedSizes(ext, SurfaceTexture::class.java).firstOrNull() ?: Size(1440, 1080)
             val js = ec.getExtensionSupportedSizes(ext, ImageFormat.JPEG).let { all -> all.filter { isFourThree(it) }.maxByOrNull { it.area } ?: all.maxByOrNull { it.area } }
-                ?: run { listener.onBokehUnavailable(); return@post }
+                ?: run { unavailable(); return@post }
             texture.setDefaultBufferSize(pv.width, pv.height)
             val surface = Surface(texture); previewSurface = surface
             val jr = ImageReader.newInstance(js.width, js.height, ImageFormat.JPEG, 2)
@@ -254,17 +263,17 @@ class CameraController(private val context: Context, private val listener: Liste
                             override fun onConfigured(session: android.hardware.camera2.CameraExtensionSession) {
                                 extSession = session
                                 extRepeat()
-                                listener.onOpened(SessionInfo(lens, false, js, null, pv, false, bokeh = true, bokehStrength = extStrengthKey))
+                                listener.onOpened(SessionInfo(lens, false, js, null, pv, false, bokeh = bokeh, bokehStrength = bokeh && extStrengthKey, vendor = !bokeh))
                             }
-                            override fun onConfigureFailed(session: android.hardware.camera2.CameraExtensionSession) = listener.onBokehUnavailable()
+                            override fun onConfigureFailed(session: android.hardware.camera2.CameraExtensionSession) { unavailable() }
                         })
-                    runCatching { camera.createExtensionSession(cfg) }.onFailure { listener.onBokehUnavailable() }
+                    runCatching { camera.createExtensionSession(cfg) }.onFailure { unavailable() }
                 }
                 override fun onDisconnected(camera: CameraDevice) { camera.close(); device = null }
                 override fun onError(camera: CameraDevice, error: Int) { camera.close(); device = null; listener.onError(cameraErrorText(error)) }
             })
         } catch (e: Exception) {
-            Log.w(TAG, "bokeh open", e); listener.onBokehUnavailable()
+            Log.w(TAG, "extension open", e); unavailable()
         }
     }
 
@@ -304,9 +313,9 @@ class CameraController(private val context: Context, private val listener: Liste
             }.build()
             s.capture(req, executor, object : android.hardware.camera2.CameraExtensionSession.ExtensionCaptureCallback() {
                 override fun onCaptureStarted(session: android.hardware.camera2.CameraExtensionSession, request: CaptureRequest, timestamp: Long) = listener.onShutter()
-                override fun onCaptureFailed(session: android.hardware.camera2.CameraExtensionSession, request: CaptureRequest) = listener.onError("צילום הבוקה נכשל")
+                override fun onCaptureFailed(session: android.hardware.camera2.CameraExtensionSession, request: CaptureRequest) = listener.onError("הצילום נכשל")
             })
-        }.onFailure { listener.onError("צילום הבוקה נכשל: ${it.message}") }
+        }.onFailure { listener.onError("הצילום נכשל: ${it.message}") }
     }
 
     private fun onExtJpeg(r: ImageReader) {
@@ -314,7 +323,10 @@ class CameraController(private val context: Context, private val listener: Liste
         val buf = img.planes[0].buffer
         val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
         img.close()
-        val rotation = if (extOrientationKey) 0 else jpegOrientation()
+        // If the maker took our orientation it may write it as an EXIF tag, not rotate pixels.
+        val rotation = if (extOrientationKey) runCatching { android.media.ExifInterface(bytes.inputStream()).let { e ->
+            when (e.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) { 6 -> 90; 3 -> 180; 8 -> 270; else -> 0 } } }.getOrDefault(0)
+            else jpegOrientation()
         io.execute { listener.onBokehJpeg(bytes, rotation) }
     }
 
@@ -854,7 +866,7 @@ class CameraController(private val context: Context, private val listener: Liste
 
     // ---- Capture ---------------------------------------------------------------------------
 
-    private class PendingShot(val rawExpected: Boolean, val orientation: Int, val look: Look) {
+    private class PendingShot(val rawExpected: Boolean, val orientation: Int, val look: Look, val retouch: Float = 0f) {
         var jpeg: ByteArray? = null
         var raw: Image? = null
         var result: TotalCaptureResult? = null
@@ -867,13 +879,13 @@ class CameraController(private val context: Context, private val listener: Liste
         val jr = jpegReader ?: return@post
         if (pending != null) return@post
         val orientation = jpegOrientation()
-        val shot = PendingShot(rawReader != null, orientation, look)
+        val shot = PendingShot(rawReader != null && keepDng, orientation, look, jpegRetouch)
         pending = shot
         runCatching {
             val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             previewSurface?.let { b.addTarget(it) }
             b.addTarget(jr.surface)
-            rawReader?.let { b.addTarget(it.surface) }
+            if (shot.rawExpected) rawReader?.let { b.addTarget(it.surface) }
             apply(b)
             b.set(CaptureRequest.JPEG_ORIENTATION, orientation)
             b.set(CaptureRequest.JPEG_QUALITY, 96.toByte())
@@ -943,7 +955,7 @@ class CameraController(private val context: Context, private val listener: Liste
         val jpeg = shot.jpeg!!; val raw = shot.raw; val result = shot.result!!
         io.execute {
             val name = "OBS_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US).format(java.util.Date())
-            val jpegUri = runCatching { MediaSaver.saveJpeg(context, jpeg, shot.look, name) }
+            val jpegUri = runCatching { MediaSaver.saveJpeg(context, jpeg, shot.look, name, shot.retouch) }
                 .onFailure { Log.e(TAG, "jpeg save", it) }.getOrNull()
             val dngUri = raw?.let { img ->
                 try { MediaSaver.saveDng(context, ch, result, img, shot.orientation, name) }

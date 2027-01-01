@@ -18,12 +18,14 @@ object MediaSaver {
     private const val FOLDER = "DCIM/Obscura"
 
     /** Saves the JPEG. A non-neutral look is baked in; EXIF from the camera is preserved. */
-    fun saveJpeg(context: Context, jpeg: ByteArray, look: Look, name: String): Uri? {
-        val bytes = if (look.isNeutral) jpeg else applyLook(jpeg, look)
+    fun saveJpeg(context: Context, jpeg: ByteArray, look: Look, name: String, retouch: Float = 0f): Uri? {
+        // Untouched camera bytes unless something has to be drawn on them.
+        val edit = !look.isNeutral || retouch > 0f
+        val bytes = if (edit) applyLook(jpeg, look, retouch) else jpeg
         val uri = insert(context, "$name.jpg", "image/jpeg") ?: return null
         val resolver = context.contentResolver
         resolver.openOutputStream(uri)?.use { it.write(bytes) }
-        if (!look.isNeutral) copyExif(context, jpeg, uri, look)
+        if (edit) copyExif(context, jpeg, uri, look)
         publish(context, uri)
         return uri
     }
@@ -85,8 +87,9 @@ object MediaSaver {
         return uri
     }
 
-    private fun applyLook(jpeg: ByteArray, look: Look): ByteArray {
+    private fun applyLook(jpeg: ByteArray, look: Look, retouch: Float): ByteArray {
         val src = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inMutable = true }) ?: return jpeg
+        if (retouch > 0f) Retouch.apply(src, retouch)
         applyLookInPlace(src, look)
         return ByteArrayOutputStream().use { bos ->
             src.compress(Bitmap.CompressFormat.JPEG, 96, bos)

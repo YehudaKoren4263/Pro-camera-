@@ -14,6 +14,9 @@ enum class WhiteBalance(val label: String, val kelvin: String, val mode: Int) {
 enum class OutputFormat(val label: String) { JPEG("JPEG"), RAW_JPEG("RAW+JPEG") }
 
 enum class Metering(val label: String) { MATRIX("מטריצה"), CENTER("מרכז"), SPOT("נקודה") }
+/** Who makes the still photo: the maker's pipeline, its HDR extension, or our own RAW development. */
+enum class PhotoEngine { XIAOMI, XIAOMI_HDR, OBSCURA }
+
 /** Tone curve the ISP uses for preview and the YUV time modes (RAW photos always use ours). */
 enum class ToneMode(val label: String) { OURS("שלנו"), DEVICE("של המכשיר"), LINEAR("לינארי") }
 
@@ -38,7 +41,7 @@ data class ManualSettings(
     val aeLock: Boolean = false,
     val awbLock: Boolean = false,
     val torch: Boolean = false,
-    val tone: ToneMode = ToneMode.OURS,
+    val tone: ToneMode = ToneMode.DEVICE,
     /** ISP processing modes (Camera2 values); null = follow the "natural" switch / device default. */
     val noiseReduction: Int? = null,
     val edge: Int? = null,

@@ -79,7 +79,10 @@ data class CameraUiState(
     val grid: Boolean = true,
     val level: Boolean = true,
     val histogramOn: Boolean = true,
-    val natural: Boolean = true,
+    val natural: Boolean = false,
+    val engine: app.obscura.camera.camera.PhotoEngine = app.obscura.camera.camera.PhotoEngine.XIAOMI,
+    /** The maker's HDR session is open. */
+    val vendorLive: Boolean = false,
     /** Photo: 8 RAW frames merged to 50 MP (true) or one RAW frame at sensor size. */
     val hiRes: Boolean = true,
     val histogram: Histogram? = null,
@@ -192,6 +195,7 @@ interface CameraActions {
     fun toggleFavorite(look: Look) {}
     fun setLocalTone(v: Float) {}
     fun setBrightness(ev: Float) {}
+    fun setEngine(e: app.obscura.camera.camera.PhotoEngine) {}
     fun setMacroZoom(z: Float) {}
     fun setPortraitLive(live: Boolean) {}
     fun setAperture(f: Float) {}

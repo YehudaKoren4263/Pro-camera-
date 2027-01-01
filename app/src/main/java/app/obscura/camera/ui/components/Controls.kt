@@ -107,14 +107,14 @@ fun TopBar(s: CameraUiState, a: CameraActions, modifier: Modifier = Modifier) {
                     .padding(horizontal = 14.dp, vertical = 6.dp))
         }
         Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-            val ownRaw = s.rawActive && !s.mode.time
+            val ownRaw = s.rawActive && !s.mode.time && (s.mode != app.obscura.camera.ui.Mode.PHOTO || s.engine == app.obscura.camera.camera.PhotoEngine.OBSCURA)
             val format = when {
                 s.mode.time -> "JPEG"
-                !ownRaw -> if (s.rawRefused) "RAW נדחה" else "JPEG"
+                !s.rawActive -> if (s.rawRefused) "RAW נדחה" else "JPEG"
                 s.format == OutputFormat.RAW_JPEG -> "DNG + JPEG"
                 else -> "JPEG"
             }
-            Toggle(format, ownRaw && s.format == OutputFormat.RAW_JPEG, onClick = a::toggleFormat)
+            Toggle(format, s.rawActive && !s.mode.time && s.format == OutputFormat.RAW_JPEG, onClick = a::toggleFormat)
             Txt("  ·  ", Ob.Mono.copy(color = Ob.Smoke))
             if (ownRaw) {
                 val mp = if (s.hiRes) s.rawMp * 4 else s.rawMp
